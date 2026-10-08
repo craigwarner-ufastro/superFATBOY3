@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fatboy>
+<slitlet xcenter="107.5" ycenter="2048" width="63.0" height="3.0"/>
+<slitlet xcenter="207.0" ycenter="2048" width="64.0" height="3.0"/>
+<slitlet xcenter="315.0" ycenter="2048" width="64.0" height="3.0"/>
+<slitlet xcenter="431.0" ycenter="2048" width="64.0" height="3.0"/>
+<slitlet xcenter="560.5" ycenter="2048" width="65.0" height="3.0"/>
+<slitlet xcenter="703.0" ycenter="2048" width="64.0" height="3.0"/>
+<slitlet xcenter="860.5" ycenter="2048" width="65.0" height="3.0"/>
+<slitlet xcenter="1036.0" ycenter="2048" width="66.0" height="3.0"/>
+<slitlet xcenter="1233.0" ycenter="2048" width="66.0" height="3.0"/>
+<slitlet xcenter="1453.5" ycenter="2048" width="67.0" height="3.0"/>
+<slitlet xcenter="1703.5" ycenter="2048" width="67.0" height="3.0"/>
+<slitlet xcenter="1989.5" ycenter="2048" width="67.0" height="3.0"/>
+</fatboy>

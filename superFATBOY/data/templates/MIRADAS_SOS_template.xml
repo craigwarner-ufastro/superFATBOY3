@@ -70,6 +70,8 @@
         illuminated well.
         fit_order of 4 works for simulated data, which is highly curved.
 -->
+  <!-- Slitlets are auto-detected here.  An example region file from the SOS test dataset is in superFATBOY/data/config/region_files/regions_miradas_sos.xml
+       (use it with <calib name="region_file" value="...">). -->
   <process name="findSlitlets">
     <option name="n_segments" value="2"/>
     <option name="padding" value="2"/>
@@ -119,6 +121,7 @@
 -->
   <process name="badPixelMaskSpec">
     <option name="write_calib_output" value="yes"/>
+    <!-- NOTE: the test dataset used a custom bad pixel mask (bpm.10000.fits); it is a FITS file and is not shipped. -->
     <calib name="badPixelMask" value="bpm.10000.fits"/>
     <option name="clipping_high" value="4.0"/>
     <option name="clipping_low" value="0.25"/>

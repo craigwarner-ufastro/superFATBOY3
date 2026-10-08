@@ -239,6 +239,7 @@
   <process name="badPixelMaskSpec">
     <option name="write_calib_output" value="yes"/>
     <!-- a text file listing one bad pixel mask per band (full paths), e.g. bpm_jh.fits and bpm_hk.fits -->
+    <!-- Example list (the one used with the lmcx1 test dataset; the bad pixel masks it names are custom FITS files and are not shipped): superFATBOY/data/config/examples/bpms_flamingos2_lmcx1.dat -->
     <option name="default_bad_pixel_mask" value="f2_bpms.dat"/>
     <option name="write_output" value="yes"/>
   </process>

@@ -90,6 +90,7 @@
     <option name="align_method" value="triangles" tag="ori"/>
 <!-- geom_trans_coeffs points to a file with a geometric transform to correct known
         detector distortion before aligning - omit this option if you don't have one -->
+    <!-- Example geometric-transformation file (IRAF geotran format, from the oriBench dataset): superFATBOY/data/config/examples/geotran_flamingos1_ori.dat -->
     <option name="geom_trans_coeffs" value="/path/to/data/geotran.dat" tag="ori"/>
     <option name="keep_indiv_images" value="yes"/>
     <option name="write_output" value="yes"/>

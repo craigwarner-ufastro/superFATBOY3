@@ -59,6 +59,7 @@ general, but there is no record that it has been run on the current code.
 | Instrument | Mode | Template | Status |
 |---|---|---|---|
 | **EMIR** (GTC) | Near-IR imaging | [`EMIR_2024_imaging_template.xml`](../superFATBOY/data/templates/EMIR_2024_imaging_template.xml) | Template based on a 2024 EMIR dataset layout (sub-directory style, sky flats). Not yet in the both-modes validated list. |
+| **GMOS-S** (Gemini) | Multi-object spectroscopy, B600 + GG455, CuAr arc | [`GMOS_MOS_R0329_template.xml`](../superFATBOY/data/templates/GMOS_MOS_R0329_template.xml) | From the R0329 dataset (2015): runs through tracing, sky subtraction, rectification and wavelength calibration in GPU mode; most slitlets grade MARGINAL (homemade line list). CPU mode and the Sarik 2023 `gmosSpectrum` data are not yet validated. |
 
 ## Supported in code, not yet exercised on the current version
 
@@ -143,12 +144,24 @@ there if the file is not found as given. `superFatboy3.py -config` lists them.
 | `CuAr_GMOS.dat` | 136 | 3478-10470 | air | Gemini's CuAr list for GMOS (as distributed with DRAGONS), no intensities |
 | `megara_ThArNe_list.dat` | 299 | 5111-8998 | ? | MEGARA ThArNe lamp, all VPH filters (sections by filter in the file) |
 | `wc_miradas_sol.xml`, `wc_miradas_sos.xml`, `wc_miradas_mos_NN.xml` | | | | MIRADAS per-slitlet wavelength-calibration starting guesses (see the [MIRADAS guide](miradas.md)) |
+| `osiris_hgar_blue.txt` | 16 | 3650-4610 | ? | Blue HgAr lines for OSIRIS (avrajit-osiris) |
+| `CuAr_GMOS_R0329_homemade.txt` | 80 | 3959-7140 | ? | Homemade CuAr list used with the GMOS R0329 dataset; absolute scale not verified |
+| `wc_gmos_R0329.xml`, `wc_flamingos1_mos_specbench.xml`, `wc_fire_echelle.xml` | | | | Per-slitlet wavelength ranges for the GMOS R0329 mask, the specBench F1 MOS test, and FIRE per-order guesses |
 
 "?" = not recorded in the file; check before mixing a list with data calibrated in the other medium.
 
 superFATBOY does not assume a wavelength unit: `min_wavelength`, `max_wavelength` and `wavelength_scale_guess` (units per
 pixel) just have to be in the units of the line list - Angstrom for every shipped list except `hklines_mod.dat`, which is
 in microns. Each list starts with a `#Units:` comment saying which.
+
+### Example region files and other test-dataset text files
+
+[`superFATBOY/data/config/region_files/`](../superFATBOY/data/config/region_files/) holds the region files of the test datasets, as examples to copy and adapt
+(they are tied to those masks): `regions_luci.xml`, `regions_fisica.reg`, `regions_fire_echelle.reg`, `regions_flamingos1_mos.reg` / `.xml`,
+`regions_miradas_sos.xml`, `regions_gmos_R0329.reg`. [`superFATBOY/data/config/examples/`](../superFATBOY/data/config/examples/) holds the small text files
+the test configs read by path: off-source sky lists (`offsource_fisica.dat`, `offskies_flamingos2_gc.dat`), a list of bad pixel masks per band
+(`bpms_flamingos2_lmcx1.dat`), a geotran file (`geotran_flamingos1_ori.dat`) and the specBench rectification databases. The templates point to the matching
+example in a comment. FITS files (custom bad pixel masks and master flats) are not shipped; the templates say where the test dataset used one.
 
 ### Line lists by instrument
 
@@ -174,7 +187,7 @@ marked *not shipped* live with the user's configurations; copy them next to your
 | OSIRIS (GTC) | R2500U | `Xenon_optical_air.dat` | | -0.57 | 3440 - 4650 | avrajit-osiris |
 | MEGARA (GTC) | LCB, HR-I | `megara_ThArNe_list.dat` | | -0.1274 | 8380 - 8890 | mt1 (its local `megara-ThArNe-list.txt` is the HR-I subset of the shipped list) |
 | MEGARA (GTC) | LCB, LR-V | `megara_ThArNe_list.dat` | | -0.251 | 5000 - 6180 | J1107 (paul-megara) |
-| GMOS (Gemini) | B600 / R400-type, 3 CCDs | `CuAr_GMOS_S_SJ.txt`, `CuAr_homemade.txt` (*not shipped*) | | 0.5 / 1.03 | 3300 - 7000 | OBJ_1 (`n_segments` 3, `wc_gmos.xml`), R0329 |
+| GMOS (Gemini) | B600 / R400-type, 3 CCDs | `CuAr_GMOS.dat`, `CuAr_GMOS_R0329_homemade.txt` | | 0.5 / 1.03 | 3300 - 7000 | OBJ_1 (`n_segments` 3, `wc_gmos.xml`), R0329 |
 | FIRE (Magellan) | echelle | | | | | (to be filled in) |
 
 Imaging-only instruments (CIRCE, RHO, FourStar, EMIR imaging) need no line list.

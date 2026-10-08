@@ -99,6 +99,7 @@
     <option name="sky_files_range" value="3"/>
      (range = the 3 frames before and after each frame; "all" uses every other frame of the object) -->
     <option name="sky_subtract_method" value="offsource"/>
+    <!-- Example list (the one used with the Galactic Center test dataset): superFATBOY/data/config/examples/offskies_flamingos2_gc.dat -->
     <option name="sky_offsource_method" value="/path/to/F2/data/offskies.dat"/>
     <option name="sky_offsource_range" value="240"/>
     <option name="sky_reject_type" value="sigclip"/>

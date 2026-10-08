@@ -87,6 +87,8 @@
         trace_slitlets_individually = yes and uncomment the autodetect options below.  Auto-detected
         edges sit at the flat's half maximum, so add padding (3) to keep the slit wings. -->
   <process name="findSlitlets">
+    <!-- Example region file (the one used with the LUCI test dataset): superFATBOY/data/config/region_files/regions_luci.xml
+         Copy it and replace it with your own slitlet regions. -->
     <calib name="region_file" value="/path/to/regions.xml"/>
     <option name="trace_slitlets_individually" value="no"/>
     <option name="fit_order" value="3"/>

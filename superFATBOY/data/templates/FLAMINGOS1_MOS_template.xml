@@ -122,6 +122,8 @@
     <option name="write_calib_output" value="yes"/>
 <!-- A region file defining the MOS slit positions is strongly recommended for MOS mode
         rather than relying on auto-detection - point this at your mask's region file -->
+    <!-- Example region files (the ones used with the specBench test dataset): superFATBOY/data/config/region_files/regions_flamingos1_mos.reg
+         (DS9 regions) and regions_flamingos1_mos.xml (the same slitlets as an XML region file). -->
     <calib name="region_file" value="/path/to/data/mymask.reg"/>
     <option name="fit_order" value="3"/>
     <option name="trace_slitlets_individually" value="no"/>
@@ -221,6 +223,7 @@
     <option name="write_output" value="yes"/>
 <!-- wavelength_calibration_file caches the fitted solution per-slit so re-runs
         don't have to refit from scratch - give it a name specific to your dataset -->
+    <!-- Example (the one used with the specBench test dataset): superFATBOY/data/config/wc_flamingos1_mos_specbench.xml; a bare file name is also looked up there. -->
     <option name="wavelength_calibration_file" value="wc_mymos.xml"/>
     <option name="debug_mode" value="no"/>
     <option name="write_calib_output" value="yes"/>

@@ -32,6 +32,7 @@
   <process name="findSlitlets">
     <option name="write_output" value="yes"/>
     <option name="write_calib_output" value="yes"/>
+    <!-- Example region file (the one used with the FIRE test dataset): superFATBOY/data/config/region_files/regions_fire_echelle.reg -->
     <calib name="region_file" value="/path/to/fire/data/echelleregions.reg"/>
     <option name="fit_order" value="2"/>
     <option name="trace_slitlets_individually" value="yes"/>
@@ -40,6 +41,7 @@
   <process name="flatDivideSpec">
     <option name="flat_method" value="dome_on-off"/>
     <option name="write_calib_output" value="yes"/>
+    <!-- NOTE: the test dataset used a custom master flat (a lamp-on JHK flat made separately); it is a FITS file and is not shipped. -->
     <option name="default_master_flat" value="/path/to/fire/data/mflat-all-JHK-lampon.fits"/>
     <option name="write_output" value="yes"/>
     <option name="write_noisemaps" value="yes"/>
@@ -84,7 +86,7 @@
   <process name="wavelengthCalibrate">
     <option name="calibrate_slitlets_individually" value="yes"/>
     <option name="line_list" value="ThAr_lines_IR.dat"/>
-    <option name="wavelength_calibration_file" value="/path/to/superFATBOY/data/config/wc_fire_echelle.xml"/>
+    <option name="wavelength_calibration_file" value="wc_fire_echelle.xml"/>
     <option name="use_arclamps" value="yes"/>
     <option name="write_output" value="yes"/>
     <option name="write_calib_output" value="yes"/>

@@ -1,0 +1,19 @@
+<dataset wavelength_scale_guess="1.03">
+        <order slitlet="2" min_wavelength="3300" max_wavelength="6800"/>
+	<order slitlet="3" min_wavelength="4700" max_wavelength="7240"/>
+	<order slitlet="5" min_wavelength="4900" max_wavelength="7240"/>
+	<order slitlet="7" min_wavelength="5000" max_wavelength="7240"/>
+	<order slitlet="12" min_wavelength="4700" max_wavelength="7240"/>
+	<order slitlet="14" min_wavelength="5050" max_wavelength="7240"/>
+	<order slitlet="16" min_wavelength="4700" max_wavelength="7240"/>
+	<order slitlet="18" min_wavelength="5100" max_wavelength="7240"/>
+	<order slitlet="22" min_wavelength="5250" max_wavelength="7240"/>
+	<order slitlet="25" min_wavelength="5120" max_wavelength="7240"/>
+	<order slitlet="29" min_wavelength="4600" max_wavelength="7240"/>
+	<order slitlet="30" min_wavelength="5100" max_wavelength="7240"/>
+	<order slitlet="31" min_wavelength="4700" max_wavelength="7240"/>
+	<order slitlet="32" min_wavelength="5050" max_wavelength="7240"/>
+	<order slitlet="34" min_wavelength="4900" max_wavelength="7240"/>
+	<order slitlet="36" min_wavelength="4900" max_wavelength="7240"/>	
+</dataset>
+
