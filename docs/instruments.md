@@ -145,7 +145,7 @@ there if the file is not found as given. `superFatboy3.py -config` lists them.
 | `megara_ThArNe_list.dat` | 299 | 5111-8998 | ? | MEGARA ThArNe lamp, all VPH filters (sections by filter in the file) |
 | `wc_miradas_sol.xml`, `wc_miradas_sos.xml`, `wc_miradas_mos_NN.xml` | | | | MIRADAS per-slitlet wavelength-calibration starting guesses (see the [MIRADAS guide](miradas.md)) |
 | `osiris_hgar_blue.txt` | 16 | 3650-4610 | ? | Blue HgAr lines for OSIRIS (avrajit-osiris) |
-| `CuAr_GMOS_R0329_homemade.txt` | 80 | 3959-7140 | ? | Homemade CuAr list used with the GMOS R0329 dataset; absolute scale not verified |
+| `CuAr_GMOS_R0329_homemade.txt` | 80 (24 flagged) | 3959-7140 | ? | Homemade CuAr list used with the GMOS R0329 dataset; 24 lines with consistent offsets are flagged -1 (not fitted: median RMS 0.31 -> 0.20 px on that arc, in-sample); absolute scale not verified |
 | `wc_gmos_R0329.xml`, `wc_flamingos1_mos_specbench.xml`, `wc_fire_echelle.xml` | | | | Per-slitlet wavelength ranges for the GMOS R0329 mask, the specBench F1 MOS test, and FIRE per-order guesses |
 
 "?" = not recorded in the file; check before mixing a list with data calibrated in the other medium.

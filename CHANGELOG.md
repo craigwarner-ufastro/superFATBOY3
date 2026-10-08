@@ -359,6 +359,8 @@ the matching section here. New options are listed with their default.
 
 ### Line lists (data/linelists)
 
+- `CuAr_GMOS_R0329_homemade.txt` is the `makeLineList.py --clean` flagged version: 24 of 69 testable lines (consistent offsets of at least 0.3 px over 3+ fits) are flagged -1. On the R0329 arc the median RMS drops from 0.31 to 0.20 px (in-sample; the 36 slitlets go from 13 satisfactory / 18 marginal / 5 poor to 2 excellent / 17 good / 14 satisfactory / 3 poor). (2.5.3)
+
 - `NeArXe.dat` (Ne/Ar/Xe, 9489-25794 A, from Craig; the LUCI arclamp reduction `caden_luci_lamp.xml` ran with it on the defaults) and `CuAr_GMOS.dat` (Gemini's GMOS CuAr list, air, 3478-10470 A) are shipped, v2.5.1.
 - docs/instruments.md: every shipped list with its line count, range and medium, and a "Line lists by instrument"
   table (lamp and sky lists, scale guesses, wavelength ranges, source configs); the spectroscopy templates carry

@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- GMOS-S multi-object spectroscopy template (Gemini South, B600 + GG455, CuAr arc): R0329 mask, 580 nm setting, 2015.
      Built from the R0329 dataset (Tahlia's).  It runs through slitlet tracing, sky subtraction, rectification and wavelength calibration;
-     most slitlet fits grade MARGINAL (a few POOR) because the line list is homemade - see "Line list" below.  Not yet run in both CPU and GPU modes
+     with the flagged list the median fit is 0.20 px (most slitlets good or satisfactory, a few POOR); with the unflagged homemade list most grade MARGINAL.  Not yet run in both CPU and GPU modes
      for the validated-instrument table (GPU mode ran).
        * Data: datatype "spectrum" (the pipeline-assembled Gemini mosaics: prefix mtgtS... objects, mtgaS... arcs, mgS... bias).  For raw 12-amplifier
          GMOS files use datatype "gmosSpectrum".
        * Slitlets: DS9 region file (findSlitlets region_file).  Example: superFATBOY/data/config/region_files/regions_gmos_R0329.reg
        * Custom calibrations used in the test dataset (FITS, not shipped): a custom bad pixel mask (BPM.fits, default_bpm_ignore_header = yes) and a custom
          master flat (mFlat_20150111_580_1.fits).  Replace them with your own, or drop the options to build a flat from the data.
-       * Line list: superFATBOY/data/linelists/CuAr_GMOS_R0329_homemade.txt (80 lines, 3959-7140 A, absolute scale not verified).  Gemini's list
+       * Line list: superFATBOY/data/linelists/CuAr_GMOS_R0329_homemade.txt (80 lines, 3959-7140 A, 24 of them flagged -1 as not fitted; absolute scale not verified).  Gemini's list
          CuAr_GMOS.dat (air, 3478-10470 A, shipped) is the alternative to try.
        * Wavelength calibration file wc_gmos_R0329.xml (superFATBOY/data/config) gives the wavelength range per slitlet for this mask; it is specific to
          that mask, so for another mask delete it (or write your own) and use min/max_wavelength and wavelength_scale_guess.
