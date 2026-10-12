@@ -3837,6 +3837,20 @@ class wavelengthCalibrateProcess(fatboyProcess):
             summary += "; median RMS = "+formatNum(np.median([r[0] for r in fitRms]))+" (wavelength units) = "+formatNum(np.median([r[1] for r in fitRms]))+" px"
         print("wavelengthCalibrateProcess::wavelengthCalibrate> "+summary)
         self._log.writeLog(__name__, summary)
+        #QA for the run summary: the fit RMS in pixels and its grade for every slitlet/segment, and the coverage of the cut by the lines
+        for q in qaParams:
+            cols = q.split("\t")
+            if (len(cols) <= 10):
+                continue
+            if (cols[10].startswith("failed")):
+                self.reportQA(fdu, "fit RMS (px)", None, grade="failed", detail=cols[10])
+                continue
+            self.reportQA(fdu, "fit RMS (px)", float(cols[9]), grade=cols[10])
+            if (len(cols) > 11):
+                try:
+                    self.reportQA(fdu, "line coverage of the cut (%)", float(cols[11]), status="ok")
+                except ValueError:
+                    pass
 
         #Resample data for both master lamp / clean sky and FDU
         #Calculate ylo, yhi for FDU if different from skyFDU

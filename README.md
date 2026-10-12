@@ -12,6 +12,7 @@ Full documentation is in [`docs/`](docs/README.md):
 - [Instruments and templates](docs/instruments.md): which instruments have been validated
 - [XML style guide](docs/xml-guide.md)
 - [Process guide](docs/processes/README.md) and [options reference](docs/options-reference.md)
+- [Run summary](docs/summary.md): per-process times and QA after every run
 - [MIRADAS guide](docs/miradas.md)
 - [API guide](docs/api.md): scripting superFATBOY and writing your own processes and datatypes
 - [Line lists](docs/instruments.md#line-lists-and-wavelength-calibration-files-shipped-with-superfatboy): the shipped line lists, and `makeLineList.py` to build one from NIST

@@ -78,6 +78,7 @@ the matching section here. New options are listed with their default.
 ## Framework
 
 ### fatboyDatabase
+- **Run summary** (`fatboySummary.py`, `docs/summary.md`) replaces the short log: `FATBOYSummary.*.log` plus a `.json` copy, rewritten after every frame. Header and status; 1. per-process frames, calibrations, time spent in the process itself (nested calibration work is attributed to its own process) and a QA verdict; 2. master calibration provenance; 3. warnings and errors per frame, repeats grouped, disabled frames with the reason; 4. PASS/WARN/FAIL checks; 5. stage progress. The recursion trace moved to the full log at VERBOSE. New `fatboyProcess.reportQA` / `reportLine`; `wavelengthCalibrate` (fit RMS in px with grade, line coverage) `rectify` (slits rectified, sky lines traced) and `alignStack` (frames registered, shift range) report. Param `summarylog` (`shortlog` still accepted). Reductions unchanged (all output files identical to v2.5.3 on LUCI MOS, 164 files, and RHO imaging, 209 files). (2.5.4)
 - Temp dirs: at startup each run removes `<tempdir>-<pid>` dirs left by crashed or killed runs (lock naming this host
   and a process that no longer exists; an unlocked one only when over an hour old; another host's lock is left alone).
   Before, the per-run dirs added in 2.4.1 piled up after crashes. (2.4.17)

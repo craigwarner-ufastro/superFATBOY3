@@ -154,7 +154,7 @@ number of lines), `solvedCuts` and `lineMeasures`.
 |---|---|
 | `getParam(pname, ptag=None)` | A global parameter, with the tag lookup of the [XML guide](xml-guide.md#tags-different-settings-for-different-data) |
 | `getGPUMode()` | `True` if GPU mode is on |
-| `getLog()`, `getShortLog()` | The `fatboyLog` objects (full and short) |
+| `getLog()`, `getSummary()` | The full `fatboyLog` and the run summary (`fatboySummary`; `getShortLog()` is the same object) |
 | `getProcessByName(pname)` | The process class registered under this name, or `None` |
 | `getDatatypeByName(dname)` | An instance of a registered datatype |
 | `printParams()`, `printProcesses(fdu, modeTag)` | What `-list` calls |
@@ -250,7 +250,7 @@ Class attributes and members:
 | `_options`, `_optioninfo` | Option values and their help text. Populate both in `setDefaultOptions`. |
 | `_pname` | The process name as it appears in the XML |
 | `_fdb` | The `fatboyDatabase` |
-| `_log`, `_shortlog` | Loggers |
+| `_log`, `_shortlog` | The full log and the run summary (`fatboySummary`; also reachable as `self.reportQA` / `self.reportLine`, see [the run summary](summary.md)) |
 | `_outputdir` | Output directory |
 
 Every process automatically gets `write_output`, `write_calib_output` and `create_calib_only`. `pass_number` (an option you set yourself) lets the same process appear twice in a chain: the history records `name::pass_number`.
@@ -480,7 +480,7 @@ self._log.writeLog(__name__, "That failed.  Discarding image!", type=fatboyLog.E
 ```
 
 Warnings and errors are shown at every verbosity (`brief`, `normal`, `verbose`); INFO lines at `normal` and above. Pass `verbosity=fatboyLog.VERBOSE` to show a line only at `verbose`. The full log is written
-under `logdir` (default `flogs/`), along with a short log of which process ran on which frame. By convention, messages start with `<processName>::<method>>` and failures say what was discarded.
+under `logdir` (default `flogs/`), along with the [run summary](summary.md): per-process times and QA, calibrations, warnings and errors per frame, and checks. By convention, messages start with `<processName>::<method>>` and failures say what was discarded.
 
 Guidelines for code that behaves well inside the framework:
 

@@ -8,6 +8,7 @@ from .fatboyDataUnit import *
 from .fatboyLibs import *
 from .fatboyProcess import *
 from .fatboyQuery import *
+from .fatboySummary import fatboySummary
 import xml.dom.minidom
 from xml.dom.minidom import Node
 import fcntl, importlib, re, shutil, socket, sys, traceback
@@ -112,7 +113,18 @@ class fatboyDatabase:
     #end addNewSlitmask
 
     ## Append a master calibration frame
-    def appendCalib(self, calib):
+    def appendCalib(self, calib, inputs=None):
+        #Record the provenance of the master calibration in the run summary.  inputs = the frames it was built from, if known.
+        try:
+            ninputs = len(inputs) if inputs is not None else None
+            if (ninputs is None and calib.hasHeaderValue('NCOMBINE')):
+                ninputs = int(float(calib.getHeaderValue('NCOMBINE')))
+            #A master read from disk has no data in memory yet; one made by a process does
+            fromDisk = (getattr(calib, '_data', None) is None and calib.getFilename() is not None and os.access(calib.getFilename(), os.F_OK))
+            self._shortlog.addCalib(calib.getFullId(), obstype=str(calib.getObsType(True)), shape=(tuple(calib.getShape()) if calib.getShape() is not None else None),
+                                    source=("read from disk" if fromDisk else "built"), ninputs=ninputs)
+        except Exception:
+            pass
         calib.setDatabaseCallback(self) #set pointer back to this fdb for memory management purposes
         calib.setGPUMode(self._gpumode)
         self._calibs.append(calib)
@@ -345,7 +357,13 @@ class fatboyDatabase:
     def execute(self):
         self.executeQueries() #add results of XML queries to database
         self.preprocessAll() #read and preprocess data
-        self.executeProcesses() #execute processes
+        try:
+            self.executeProcesses() #execute processes
+        except BaseException:
+            #Ctrl-C or a crash: leave a summary of what was done so far
+            self._shortlog.markFinished(interrupted=True)
+            self._shortlog.write()
+            raise
         self.cleanUp() #Clean up - remove temp-fatboy dir
     #end execute
 
@@ -357,7 +375,7 @@ class fatboyDatabase:
             self._db.extend(query.executeQuery())
         print("fatboyDatabase::executeQueries> Found "+str(len(self._db))+" images.")
         self._log.writeLog(__name__, "Found "+str(len(self._db))+" images.", verbosity=fatboyLog.BRIEF)
-        self._shortlog.writeLog(__name__, "Execute "+str(len(self._queries))+" queries: "+str(time.time()-tt)+"; Total: "+str(time.time()-self._t), printCaller=False, tabLevel=1)
+        self._shortlog.progress("Executed "+str(len(self._queries))+" queries: "+str(len(self._db))+" images found ("+formatNum(time.time()-tt)+" s)")
         for fdu in self._db:
             fdu.setDatabaseCallback(self) #set pointer back to this fdb for memory management purposes
         if (self._verbosity == fatboyLog.VERBOSE):
@@ -376,6 +394,12 @@ class fatboyDatabase:
             isCalibs = True
         nobjects = len(fdus)
         ni = 0
+        #Header information for the run summary
+        ncalibsIn = len([f for f in self.getFDUs() if f.getObsType(True) != fatboyDataUnit.FDU_TYPE_OBJECT])
+        self._shortlog.setInfo(mode=("GPU mode" if self._gpumode else "CPU mode"))
+        self._shortlog.setCounts(object_frames=nobjects, calibration_frames=ncalibsIn, master_calibrations_supplied=len(self._calibs))
+        self._shortlog.progress("Processing "+str(nobjects)+" frame(s) with "+str(len(self._processes))+" processes")
+        self._shortlog.write()
         #First loop over images
         for image in fdus:
             ni += 1
@@ -383,7 +407,7 @@ class fatboyDatabase:
             writeShortLogTimer = False
             print("Processing image "+image.getShortName()+", id="+image.getFullId()+" ("+str(ni)+" of "+str(nobjects)+")")
             self._log.writeLog(__name__, "Processing image "+image.getShortName()+", id="+image.getFullId()+" ("+str(ni)+" of "+str(nobjects)+")")
-            self._shortlog.writeLog(__name__, "Processing image "+image.getShortName()+", id="+image.getFullId()+" ("+str(ni)+" of "+str(nobjects)+")")
+            self._shortlog.progress("Processing image "+image.getShortName()+", id="+image.getFullId()+" ("+str(ni)+" of "+str(nobjects)+")")
             #Setup list of previously done image processes to recursively process calibs
             prevProcesses = []
             #Second loop over image-level processes
@@ -418,10 +442,11 @@ class fatboyDatabase:
                 #Execute the process on each image
                 print("\tPerforming process "+str(process._pname))
                 self._log.writeLog(__name__, "Performing process "+str(process._pname), printCaller=False, tabLevel=1)
-                self._shortlog.writeLog(__name__, "Performing process "+str(process._pname), printCaller=False, tabLevel=1)
+                self._shortlog.progress("Performing process "+str(process._pname), level=1)
                 #set default options
                 process.setDefaultOptions()
-                #execute process
+                #execute process (timed: the time in nested executions for calibrations is attributed to their processes)
+                sumToken = self._shortlog.startProcess(process._pname, image.getFullId(), "frame")
                 try:
                     #Check if only calibs should be created
                     if (process.getOption("create_calib_only", image.getTag()).lower() == "yes"):
@@ -437,7 +462,7 @@ class fatboyDatabase:
                 except Exception as ex:
                     print("ERROR: process "+str(process._pname)+" FAILED with EXCEPTION: "+str(ex))
                     self._log.writeLog(__name__, "process "+str(process._pname)+" FAILED with EXCEPTION: "+str(ex), type=fatboyLog.ERROR)
-                    self._shortlog.writeLog(__name__, "process "+str(process._pname)+" FAILED with EXCEPTION: "+str(ex), type=fatboyLog.ERROR)
+                    self._shortlog.addMessage("error", "process "+str(process._pname)+" FAILED with EXCEPTION: "+str(ex))
                     print("This traceback should be sent to Craig for debugging!")
                     traceback.print_exc()
                     if (self.getParam('interactive_on_error').lower() == "yes"):
@@ -451,6 +476,7 @@ class fatboyDatabase:
                     #this FDU rather than risk running later processes on a half-mutated image.
                     image.disable()
                     success = False
+                self._shortlog.endProcess(sumToken, success=bool(success))
                 if (success and process.getOption("create_calib_only", image.getTag()).lower() != "yes" and image.inUse):
                     #Sanity check: don't just trust a process's reported success.  A process that
                     #returns True while leaving the FDU with broken/missing data should fail here,
@@ -467,6 +493,7 @@ class fatboyDatabase:
                         success = False
                 if (not success):
                     #execute failed!  Presumably fdu has been disabled. continue here
+                    self._shortlog.frameDisabled(image.getFullId(), process=process._pname)
                     continue
                 #add process name to _processHistory for this FDU
                 #image.addProcessToHistory(process._pname)
@@ -480,17 +507,17 @@ class fatboyDatabase:
                 #add process to list
                 prevProcesses.append(process)
             if (writeShortLogTimer):
-                self._shortlog.writeLog(__name__, "Time: "+str(time.time()-tt)+"; Total: "+str(time.time()-self._t), printCaller=False, tabLevel=1)
+                self._shortlog.progress("Done with "+image.getFullId()+": "+formatNum(time.time()-tt)+" s (total "+formatNum(time.time()-self._t)+" s)", level=1)
+            self._shortlog.write() #rewrite the summary after every frame
             #Do not disable frames here - in case alignStack is not done and sky subtract is last step. 12/13/17
             #image.disable() #Free memory
         print("Total sep/sextractor time: "+str(self.totalSextractorTime))
-        self._shortlog.writeLog(__name__, "Total sep/sextractor time: "+str(self.totalSextractorTime), printCaller=False)
         print("Total read header time: "+str(self.totalReadHeaderTime))
-        self._shortlog.writeLog(__name__, "Total read header time: "+str(self.totalReadHeaderTime), printCaller=False)
         print("Total read data time: "+str(self.totalReadDataTime))
-        self._shortlog.writeLog(__name__, "Total read data time: "+str(self.totalReadDataTime), printCaller=False)
         print("Total time: "+str(time.time()-self._t))
-        self._shortlog.writeLog(__name__, "Total time: "+str(time.time()-self._t), printCaller=False)
+        self._shortlog.progress("Total time "+formatNum(time.time()-self._t)+" s (reading headers "+formatNum(self.totalReadHeaderTime)+" s, reading data "+formatNum(self.totalReadDataTime)+" s, sextractor "+formatNum(self.totalSextractorTime)+" s)")
+        self._shortlog.markFinished()
+        self._shortlog.write()
     #end executeProcesses
 
     ## Return list of calibration FDUs in use and matching specified criteria
@@ -872,6 +899,11 @@ class fatboyDatabase:
         return self._shortlog
     #end getShortLog
 
+    ## Return the run summary (what used to be the short log)
+    def getSummary(self):
+        return self._shortlog
+    #end getSummary
+
     ## Return list of FDUs in use and matching specified criteria and sorted by index number -- for use in finding skies and newfirm latent masking
     def getSortedFDUs(self, ident=None, obstype=None, filter=None, section=None, exptime=None, tag=None, shape=None, properties=None, headerVals=None, sortby='full', inUse=True):
         if (tag is not None and isinstance(tag, list)):
@@ -1220,10 +1252,14 @@ class fatboyDatabase:
             self._log = fatboyLog(self._params['logfile'], logdir=logdir, xmlName=self._config, verbosity=self._verbosity)
         else:
             self._log = fatboyLog(filename=None, logdir=logdir, xmlName=self._config, verbosity = self._verbosity)
-        if ('shortlog' in self._params):
-            self._shortlog = fatboyLog(self._params['shortlog'], logdir=logdir, xmlName=self._config, shortLog=True)
-        else:
-            self._shortlog = fatboyLog(filename=None, logdir=logdir, xmlName=self._config, shortLog=True)
+        #The run summary (formerly the short log): process times, QA, calibrations, warnings and errors per object, checks
+        summaryName = None
+        if ('summarylog' in self._params):
+            summaryName = self._params['summarylog']
+        elif ('shortlog' in self._params):
+            summaryName = self._params['shortlog']
+        self._shortlog = fatboySummary(summaryName, logdir=logdir, xmlName=self._config, info=dict(version=self._version, mode=("GPU mode" if self._gpumode else "CPU mode")))
+        fatboyLog._sink = self._shortlog #warnings and errors from every log go to the summary
         print("superFATBOY v"+self._version)
         print("build date: "+self._build)
         self._log.writeLog(__name__, "superFATBOY v"+self._version, printCaller=False)
@@ -1318,7 +1354,7 @@ class fatboyDatabase:
                     result = fatboyQuery(query, log=self._log, datatypeDict=self._datatypeDict)
                     if (result is not None):
                         self._queries.append(result)
-        self._shortlog.writeLog(__name__, "XML Queries: "+str(time.time()-tt)+"; Total: "+str(time.time()-self._t), printCaller=False, tabLevel=1)
+        self._shortlog.progress("Parsed the XML queries ("+formatNum(time.time()-tt)+" s)")
 
         self.setupProcessDict() #Create dict of process classes here
         tt = time.time();
@@ -1356,7 +1392,8 @@ class fatboyDatabase:
                 histName += "::"+process.getOption("pass_number")
             self._processDict[histName] = process
 
-        self._shortlog.writeLog(__name__, "XML Processes: "+str(time.time()-tt)+"; Total: "+str(time.time()-self._t), printCaller=False, tabLevel=1)
+        self._shortlog.setProcessNames([process._pname for process in self._processes])
+        self._shortlog.progress("Parsed the XML processes: "+", ".join(process._pname for process in self._processes))
     #end parseXML
 
     ## Perform all rejection criteria given before processing starts

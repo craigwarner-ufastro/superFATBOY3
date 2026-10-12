@@ -190,9 +190,19 @@ class alignStackProcess(fatboyProcess):
 
         #Find shifts
         shifts = self.alignFrames(fdu, frameList)
+        nframesIn = len(frameList)
         #Discard frames that could not be registered (non-finite shift), loudly, and stack the rest
         if (shifts is not None):
             (frameList, shifts) = self.discardUnregisteredFrames(fdu, frameList, shifts)
+            #QA for the run summary: how many frames were registered and the range of the shifts
+            try:
+                xs = np.array(shifts[0], dtype=np.float64)
+                ys = np.array(shifts[1], dtype=np.float64)
+                if (len(xs) > 0):
+                    text = fdu._id+": "+str(len(frameList))+" of "+str(nframesIn)+" frames registered and stacked; shifts x "+formatNum(xs.min(), 1)+" to "+formatNum(xs.max(), 1)+", y "+formatNum(ys.min(), 1)+" to "+formatNum(ys.max(), 1)+" px"
+                    self.reportLine(fdu, text, status=("ok" if len(frameList) == nframesIn else "warn"))
+            except Exception:
+                pass
         #Stack frames
         if (shifts is not None):
             self.stackFrames(fdu, frameList, shifts)

@@ -911,6 +911,7 @@ class rectifyProcess(fatboyProcess):
         xin = []
         yin = []
         xout = []
+        nlines_candidates = nlines
         nlines = 0
 
         #Median filter whole image to bring out skylines first
@@ -1218,6 +1219,7 @@ class rectifyProcess(fatboyProcess):
 
         print("rectifyProcess::calcLongslitSkylineRectification> Successfully traced out "+str(nlines)+ " skylines.  Fitting transformation...")
         self._log.writeLog(__name__, "Successfully traced out "+str(nlines)+ " skylines.  Fitting transformation...")
+        self.reportLine(fdu, "skyline rectification: "+str(nlines)+" of "+str(nlines_candidates)+" sky lines traced", status=("warn" if nlines < 3 else "ok"))
         statsf.close()
         #Convert to arrays
         xin = np.array(xin, dtype=np.float32)
@@ -2202,6 +2204,10 @@ class rectifyProcess(fatboyProcess):
                         rylo[slitidx] = min(rylo[slitidx],  seg_rylo)
                         ryhi[slitidx] = max(ryhi[slitidx],  seg_ryhi)
 
+        if (n_slits_not_rectified > 0):
+            self.reportLine(fdu, "continuum rectification: "+str(n_slits_not_rectified)+" slit/segment(s) of "+str(nslits*max(n_segments, 1))+" left untransformed", status="warn")
+        else:
+            self.reportLine(fdu, "continuum rectification: all "+str(nslits*max(n_segments, 1))+" slit/segment(s) rectified", status="ok")
         if (n_slits_not_rectified > 0):
             print("rectifyProcess::calculateMOSContinuaTrans> WARNING: "+str(n_slits_not_rectified)+" slit/segment(s) for "+fdu.getFullId()+" could not be rectified (no data, or fit unusable even at linear order) and were left untransformed.  See errors above.")
             self._log.writeLog(__name__, str(n_slits_not_rectified)+" slit/segment(s) for "+fdu.getFullId()+" could not be rectified and were left untransformed.", type=fatboyLog.WARNING)
