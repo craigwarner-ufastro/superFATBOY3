@@ -47,7 +47,7 @@ self.reportLine(fdu, "continuum rectification: all 24 slit/segment(s) rectified"
 ```
 
 Currently `wavelengthCalibrate` reports the fit RMS in pixels with its grade and the line coverage for every
-slitlet/segment, `rectify` reports how many slit/segments or sky lines were used, and `alignStack` how many frames were registered and the range of the shifts. Every process gets timing,
+slitlet/segment, `rectify` reports how many slit/segments or sky lines were used, `alignStack` how many frames were registered and the range of the shifts, and `findSlitlets` each slitlet's trace scatter (px) and coverage (%) plus the slitlet count. A frame discarded only because it has no partner (an odd A-B frame) is a warning, not a failure. Every process gets timing,
 warnings and errors without doing anything. Warnings and errors written with `type=fatboyLog.WARNING` or `ERROR` are
 collected automatically.
 

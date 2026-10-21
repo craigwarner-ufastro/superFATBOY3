@@ -190,13 +190,13 @@ class fatboySummary:
     #end addMessage
 
     ## A frame was disabled (rejected or failed)
-    def frameDisabled(self, fduid, reason=None, process=None):
+    def frameDisabled(self, fduid, reason=None, process=None, benign=False):
         for rec in self._disabled:
             if (rec["fdu"] == fduid):
                 return
         if (reason is None):
             reason = self._lastError.get(fduid)
-        self._disabled.append(dict(fdu=fduid, process=process if process is not None else self.currentProcess(), reason=reason))
+        self._disabled.append(dict(fdu=fduid, process=process if process is not None else self.currentProcess(), reason=reason, benign=benign))
     #end frameDisabled
 
     ## Record the provenance of a master calibration frame
@@ -276,12 +276,17 @@ class fatboySummary:
         nwarn = len([m for m in self._messages.values() if m["type"] == "warning"])
         nerrTot = sum(m["count"] for m in self._messages.values() if m["type"] == "error")
         nwarnTot = sum(m["count"] for m in self._messages.values() if m["type"] == "warning")
-        failedProcs = [p for p in self._procOrder if self._procStats.get(p, dict()).get("failed", 0) > 0]
+        #A benign disabled frame (e.g. an odd frame with no partner) is not a process failure
+        nfailed = dict()
+        for p in self._procOrder:
+            nbenign = len([d for d in self._disabled if d.get("benign") and d["process"] == p])
+            nfailed[p] = self._procStats.get(p, dict()).get("failed", 0) - nbenign
+        failedProcs = [p for p in self._procOrder if nfailed[p] > 0]
         if (len(failedProcs) == 0):
             checks.append((OK, "No process failed on any frame"))
         else:
             for p in failedProcs:
-                checks.append((BAD, "Process "+p+" failed on "+str(self._procStats[p]["failed"])+" execution(s)"))
+                checks.append((BAD, "Process "+p+" failed on "+str(nfailed[p])+" execution(s)"))
         if (len(self._disabled) == 0):
             checks.append((OK, "No frame was disabled"))
         else:
@@ -349,9 +354,14 @@ class fatboySummary:
                 continue
             verdicts, worst = self._procVerdicts(p)
             mark = {OK: "", WARN: "  [!]", BAD: "  [!!]"}[worst]
-            if (st["failed"] > 0):
-                verdicts.insert(0, "FAILED on "+str(st["failed"])+" execution(s)")
+            nbenign = len([d for d in self._disabled if d.get("benign") and d["process"] == p])
+            if (st["failed"] - nbenign > 0):
+                verdicts.insert(0, "FAILED on "+str(st["failed"] - nbenign)+" execution(s)")
                 mark = "  [!!]"
+            if (nbenign > 0):
+                verdicts.insert(0, str(nbenign)+" odd frame(s) with no partner discarded (no effect on other frames)")
+                if (mark == ""):
+                    mark = "  [!]"
             first = verdicts[0] if len(verdicts) > 0 else ""
             w.append("\t%-28s %6d %6d %10s  %s%s" % (p, st["frames"], st["calibs"], _fmtTime(st["time"]), first, mark))
             for v in verdicts[1:]:

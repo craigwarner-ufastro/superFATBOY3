@@ -382,6 +382,10 @@ the matching section here. New options are listed with their default.
 
 ## Processes
 
+### skySubtractSpec
+
+- **Odd frame is a warning** (v2.5.5): a frame with no partner to subtract (e.g. the extra frame of an A-B sequence) logs one WARNING instead of three ERRORs and is listed in the summary as a benign discard, not a failed process (status COMPLETED WITH WARNINGS). Any other missing sky is still an ERROR.
+
 ### CIRCE / skySubtract / darkSubtract (found running the CIRCE Crab and Sextans A data)
 - **`np.zeros = '0000'`** (circeImage.setIdentifier, remergeCirce, fatboyQuery manual prefixes): the Python 2 code had a local
   `zeros = '0000'` zero-padding string; the `np.` sweep turned it into an assignment to NumPy's `zeros`, so after the first
@@ -410,6 +414,8 @@ the matching section here. New options are listed with their default.
   names now use the dark's own nreads. `createMasterFlat` returns a clean ERROR when every flat was discarded. (2.4.22)
 
 ### findSlitlets
+
+- **Summary QA** (v2.5.5): `traceOrders` reports each slitlet's worst edge trace scatter (px, graded) and coverage (%), straight-fallback slitlets as failed, and the slitlet count against `slitlet_autodetect_nslits`; `traceSlitlets` reports its fit scatter.
 - `tracePeakLocalMax` (MEGARA fibers) crashed writing its QA image (`only length-1 arrays can be converted to
   Python scalars`): `ycoords[i]` holds every fiber at that x, and the 2.3.x scalar-`.astype` sweep made the cast a
   scalar `int()`. Vectorized again, indices clipped to the image. (2.4.10)

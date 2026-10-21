@@ -225,6 +225,14 @@ class skySubtractSpecProcess(fatboyProcess):
         if (not 'masterSky' in calibs):
             #Failed to obtain master sky frame
             #Issue error message and disable this FDU
+            if (fdu.hasProperty("unpaired_frame")):
+                #An odd frame with no partner to subtract (e.g. the extra frame of an A-B sequence).  Nothing else is affected
+                #so this is a warning, not an error.
+                print("skySubtractSpecProcess::execute> Warning: no partner frame for "+fdu.getFullId()+" (filter="+str(fdu.filter)+").  Discarding Image!")
+                self._log.writeLog(__name__, "No partner frame for "+fdu.getFullId()+" (filter="+str(fdu.filter)+").  Sky not subtracted, discarding image (does not affect other frames).", type=fatboyLog.WARNING)
+                self._shortlog.frameDisabled(fdu.getFullId(), reason="no partner frame to subtract (odd frame)", process=self._pname, benign=True)
+                fdu.disable()
+                return False
             print("skySubtractSpecProcess::execute> ERROR: Sky not subtracted for "+fdu.getFullId()+" (filter="+str(fdu.filter)+").  Discarding Image!")
             self._log.writeLog(__name__, "Sky not subtracted for "+fdu.getFullId()+" (filter="+str(fdu.filter)+").  Discarding Image!", type=fatboyLog.ERROR)
             #disable this FDU
@@ -894,8 +902,9 @@ class skySubtractSpecProcess(fatboyProcess):
         #Only offsource_multi_dither will require additional processing here to imcombine files
         sky = self.findSky(fdu, properties, headerVals, prevProc)
         if (sky is None):
-            print("skySubtractSpecProcess::getCalibs> ERROR: No sky found for "+fdu.getFullId())
-            self._log.writeLog(__name__, "No sky found for "+fdu.getFullId(), type=fatboyLog.ERROR)
+            #findSky found no frame to pair with (already logged as a warning there).  Flag it so execute can treat it as an odd frame.
+            fdu.setProperty("unpaired_frame", True)
+            return calibs
         elif (sky.hasProperty('skipFrame')):
             #Check if this fdu is an offsource sky.  Only possible for sky_offsource_method from file
             print("skySubtractSpecProcess::getCalibs> Object "+fdu.getFullId()+" is actually an OFFSOURCE sky!  Skipping.")

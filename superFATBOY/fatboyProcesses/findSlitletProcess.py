@@ -1045,6 +1045,35 @@ class findSlitletProcess(fatboyProcess):
     #end applySlitletPadding
 
     ## Trace out individual echelle orders
+    #Report the quality of a slitlet's traced edges to the run summary: worst coverage and residual sigma of its edges
+    def reportSlitTraceQA(self, fdu, slitidx, covs, sigmas, degraded, minCovFrac, maxResidualError):
+        if (len(covs) == 0):
+            #Edges could not be fit at all
+            self.reportQA(fdu, "slitlet trace sigma (px)", None, grade="failed", detail="slit "+str(slitidx+1)+": no usable trace, straight fallback")
+            return
+        cov = min(covs)
+        sig = max(sigmas)
+        if (sig <= 0.3):
+            grade = "excellent"
+        elif (sig <= 0.6):
+            grade = "good"
+        elif (sig <= 1.0):
+            grade = "satisfactory"
+        elif (sig <= maxResidualError):
+            grade = "marginal"
+        else:
+            grade = "poor"
+        detail = None
+        if (degraded):
+            grade = "failed"
+            detail = "slit "+str(slitidx+1)+": straight (uncurved) fallback used for at least one edge"
+        elif (grade in ("marginal", "poor")):
+            detail = "slit "+str(slitidx+1)+": trace scatter "+formatNum(sig)+" px"
+        self.reportQA(fdu, "slitlet trace sigma (px)", sig, grade=grade, detail=detail)
+        covgrade = "good" if cov >= 70 else ("marginal" if cov >= minCovFrac else "poor")
+        self.reportQA(fdu, "slitlet trace coverage (%)", cov, grade=covgrade, detail=("slit "+str(slitidx+1)+": only "+formatNum(cov)+"% of the edge traced") if covgrade != "good" else None)
+    #end reportSlitTraceQA
+
     def traceOrders(self, fdu, calibs):
         ###*** For purposes of traceOrders algorithm, X = dispersion direction and Y = cross-dispersion direction ***###
         ###*** It will trace out and fit Y = f(X) ***###
@@ -1123,6 +1152,7 @@ class findSlitletProcess(fatboyProcess):
                 return calibs
         #Check nslits
         nslits = len(sylo)
+        self.reportLine(fdu, str(nslits)+" slitlet(s) traced"+(" (expected "+str(nslits_ref)+")" if nslits_ref > 0 else ""), status="ok" if (nslits_ref <= 0 or nslits == nslits_ref) else "warn")
         if (nslits == 0):
             print("findSlitletProcess::traceOrders> ERROR: Could not parse region file "+regFile+"! Discarding Image "+fdu.getFullId()+"!")
             self._log.writeLog(__name__, "Could not parse region file "+regFile+"! Discarding Image "+fdu.getFullId()+"!", type=fatboyLog.ERROR)
@@ -1214,6 +1244,9 @@ class findSlitletProcess(fatboyProcess):
         for slitidx in range(nslits):
             #Set for this slitlet if any segment needs a straight fallback
             slit_degraded = False
+            #Coverage and residual sigma of each fitted edge/segment, for the run summary
+            slit_covs = []
+            slit_sigmas = []
             #Trace out both "lower" and "higher" edges of slitlet
             yvals = [sylo[slitidx], syhi[slitidx]]
             #z1 holds zero point corrected output results of traces
@@ -1690,6 +1723,8 @@ class findSlitletProcess(fatboyProcess):
 
                     #Check coverage fraction
                     covfrac = len(seg_ycoords)*100.0/(len(xs)//n_segments)
+                    slit_covs.append(covfrac)
+                    slit_sigmas.append(yresid.std())
                     if (n_segments > 1):
                         print("\tSegment "+str(seg)+": rejecting outliers (phase 3). Sigma = "+formatNum(yresid.std())+". Using "+str(len(seg_ycoords))+" datapoints to fit slitlets (Cov. Frac: "+formatNum(covfrac)+")")
                         self._log.writeLog(__name__, "Segment "+str(seg)+": rejecting outliers (phase 3). Sigma = "+formatNum(yresid.std())+". Using "+str(len(seg_ycoords))+" datapoints to fit slitlets (Cov. Frac: "+formatNum(covfrac)+")", printCaller=False, tabLevel=1)
@@ -1767,6 +1802,7 @@ class findSlitletProcess(fatboyProcess):
             #end for syval
             if (slit_degraded):
                 n_slit_failures += 1
+            self.reportSlitTraceQA(fdu, slitidx, slit_covs, slit_sigmas, slit_degraded, minCovFrac, maxResidualError)
             #Update slitmask
             ylo = sylo[slitidx]-z1[0][int(slitx[slitidx])]-1
             yhi = syhi[slitidx]-z1[1][int(slitx[slitidx])]
@@ -2533,6 +2569,7 @@ class findSlitletProcess(fatboyProcess):
         xcoords = xcoords[b]
         ycoords = ycoords[b]
         print("\trejecting outliers (phase 3). Sigma = "+formatNum(yresid.std())+". Using "+str(len(ycoords))+" datapoints to fit slitlets.")
+        self.reportQA(fdu, "slitlet trace sigma (px)", yresid.std(), grade="excellent" if yresid.std() <= 0.3 else "good" if yresid.std() <= 0.6 else "satisfactory" if yresid.std() <= 1.0 else "marginal", detail=None)
         self._log.writeLog(__name__, "rejecting outliers (phase 3). Sigma = "+formatNum(yresid.std())+". Using "+str(len(ycoords))+" datapoints to fit slitlets.", printCaller=False, tabLevel=1)
         #Refit with outliers removed
         try:
