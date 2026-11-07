@@ -26,6 +26,32 @@ Since v2.4.5-2.4.7: line lists and `makeLineList.py` are documented in `docs/ins
 module in `docs/api.md` (its example is *(tested)* on the LUCI arc), and the wavelength-calibration fallbacks, second
 pass and fit functions in `docs/processes/spectroscopy.md`.
 
+## EXPERT3 (UF Dharma 50" optical echelle), first pass (2026-11-07, v2.5.6)
+
+- **Data**: `/net/flash/data/cwarner/EXPERT/2019-11-02/` (Frank's 2019 lab/sky night), `EXPERT3.<UT timestamp>.fits.fz`, CCD in ext 1, PMT
+  exposure meter in ext 2 (`FCJD` = flux-centered JD). OBSTYPE always SCIENCE; kind is in EXPTYPE (BIAS, TUNG, THAR, THAR_REF, STAR, SKY, TIO =
+  tungsten through I2). Frames selected with `<timestamp>` nodes (prefix `EXPERT3.`, format `%Y-%m-%dT%H:%M:%S`), type set per node.
+  Frank's AI-written tracer is `/home/cwarner/work/Dharma/extract_echelle_fibers3.py` (not used; our tracing works).
+- **Instrument facts measured**: dispersion along y, lambda DECREASES with y; ~93 orders, m ~160-68, ~3830-9000 A; each order = 4 blended fibers
+  (5 px pitch, ~22 px) carrying the SAME light in every frame type (an image slicer, not sci+ref fibers); ThAr lines tilt 0.1-0.15 px across an
+  order, FWHM 4 px, R ~ 80k (0.0185 A/px at Na D). THAR has no lines in the ~20 reddest orders; THAR_REF lights all. 280 s TUNG saturates orders
+  ~51-73; 14 s TUNG finds 78 orders (slitlet k = echelle order 147-k). Stars/ThAr/TIO/SKY all taken with IODINE-C = IN; star frames very faint
+  (PMT 5-26 vs dark 4; 1-8 ADU/pix).
+- **Orders identified from the solar (SKY) spectrum** vs the Kurucz 2005 flux atlas (`kurucz.harvard.edu/sun/fluxatlas2005/fluxspliced.2005`,
+  **wavelengths already in AIR** - col 3 is the vacuum wavenumber; converting again shifted everything 1.6 A). 2-D fit m*lambda(u, m), 2.7 px.
+  Guesses: `data/config/wc_expert_ehr.xml`. ThAr list `ThAr_EXPERT.dat` = Lovis & Pepe 2007 (VizieR; CDS times out, use
+  `vizier.cfa.harvard.edu`; vacuum -> air) + NIST red. **Wavecal not working**: ThAr is identified (5-14 central matches vs ~1 chance, arc offset
+  -3 to -13 px from the solar guesses) but only ~30% of peaks match the list within 0.4 px; guess and vote methods both fail. Next: a robust
+  per-order bootstrap/RANSAC or a lamp-specific list (scratchpad `boot.py`/`diag.py` pattern, `/nvme/cwarner/claude/scratch/expert/`).
+- **Bugs fixed**: `extract_method=full` gave every MOS slitlet the whole chip (all spectra identical); rectify skyline `useAlternate` refit
+  failure desynced slitxin/slitxout (crash); new `order_shape_fallback=neighbors` (straight fallback edges on curved orders made 2000-px slitlets;
+  default `straight` proven byte-identical GPU+CPU on the old code path).
+- **Gotchas**: `grism_keyword=SPECMODE` breaks calibration matching (superFATBOY writes its own SPECMODE=100); `mos_continua_frames` is a
+  `<calib>` not an `<option>` (silently ignored) and must be `.fits` (not `.fz`); `independent_slitlets` with 1 continuum per order is degenerate
+  -> `whole_chip`; `slitlet_validity_max_flat_roughness=0` for fiber orders; rerunning findSlitlets with overwrite_files=no re-reads the
+  NORMALIZED master flat (different traces) - delete masterFlats too.
+- Verified (both modes, through extraction): `xml/verified/expert_2019-11-02.xml` (+ `-cpu`), template `EXPERT_echelle_template.xml`.
+
 ## RHO, FISICA, CIRCE, F2 2017, FourStar, FIRE; GPU pysurfit, triangles chaining, paging fix (2026-10-05/06, v2.4.21-2.4.31)
 
 - **Verified now** (both modes, `xml/verified/` + templates in `data/templates/`): RHO (`h_persei_rho.xml`), FISICA (`daveFisica.xml`, JH slitlets),

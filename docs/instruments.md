@@ -34,6 +34,7 @@ unhandled errors and sane, finite output. Each has a matching template XML file 
 | **CIRCE** (GTC) | Near-IR imaging, H band | [`CIRCE_imaging_template.xml`](../superFATBOY/data/templates/CIRCE_imaging_template.xml) | `circeImage` | Crab nebula, two pointings of 27 frames: dark, dome on-off flat, bad pixel mask, off-source nebula sky and sky-surface fit, cosmic rays, section remerge, triangles alignment with `triangles_chain_overlapping_frames` (all frames registered; large dithers over a sparse field), drizzle stack. GPU and CPU stacks identical (correlation 1.00000) |
 | **FourStar** (Magellan/Baade) | Near-IR imaging, four chips per exposure | [`FOURSTAR_imaging_template.xml`](../superFATBOY/data/templates/FOURSTAR_imaging_template.xml) | `fourStarImage` | One test exposure: `mosaicFourStar` pastes the four chips into one 4196 x 4196 image (100 px gaps), then dark subtraction; GPU and CPU identical. The later imaging steps were not run |
 | **FIRE** (Magellan/Baade) | Near-IR echelle, 21 orders, through rectification only | [`FIRE_echelle_template.xml`](../superFATBOY/data/templates/FIRE_echelle_template.xml) | `spectrum` | Region-file orders, lamp flat, dither sky subtraction, rectification of the 21 curved orders; GPU and CPU agree to rounding. **Wavelength calibration is not validated**: per-order starting guesses (from the FireHose pipeline) are in `data/config/wc_fire_echelle.xml`, and a first test graded 3 marginal and 12 poor of 21 orders |
+| **EXPERT3** (UF Dharma 50") | Optical cross-dispersed echelle, EHR mode (R ~ 80,000), 4 fibers per order, through extraction only | [`EXPERT_echelle_template.xml`](../superFATBOY/data/templates/EXPERT_echelle_template.xml) | `spectrum` | 2019-11-02 lab/sky data: bias, 14 s tungsten flats, 78 echelle orders (m 146-69, ~4170-8940 A) traced with `order_shape_fallback = neighbors`, flat-fielded, rectified on a tungsten frame (`whole_chip`), extracted (all 4 fibers summed) for the twilight sky and HD10476; every data product byte-identical GPU vs CPU. **Wavelength calibration is not yet working**: per-order starting guesses from the solar spectrum are in `data/config/wc_expert_ehr.xml`, the ThAr list is `ThAr_EXPERT.dat` |
 
 How strong is the evidence?
 
@@ -146,7 +147,8 @@ there if the file is not found as given. `superFatboy3.py -config` lists them.
 | `wc_miradas_sol.xml`, `wc_miradas_sos.xml`, `wc_miradas_mos_NN.xml` | | | | MIRADAS per-slitlet wavelength-calibration starting guesses (see the [MIRADAS guide](miradas.md)) |
 | `osiris_hgar_blue.txt` | 16 | 3650-4610 | ? | Blue HgAr lines for OSIRIS (avrajit-osiris) |
 | `CuAr_GMOS_R0329_homemade.txt` | 80 (24 flagged) | 3959-7140 | ? | Homemade CuAr list used with the GMOS R0329 dataset; 24 lines with consistent offsets are flagged -1 (not fitted: median RMS 0.31 -> 0.20 px on that arc, in-sample); absolute scale not verified |
-| `wc_gmos_R0329.xml`, `wc_flamingos1_mos_specbench.xml`, `wc_fire_echelle.xml` | | | | Per-slitlet wavelength ranges for the GMOS R0329 mask, the specBench F1 MOS test, and FIRE per-order guesses |
+| `ThAr_EXPERT.dat` | 10315 (2788 flagged as blends) | 3785-9300 | air | ThAr for EXPERT: Lovis & Pepe 2007 (HARPS, measured intensities, converted from vacuum) to 6915 A, NIST Th I / Ar I / Ar II above; lines within 0.1 A of a comparable line flagged -1. Not yet validated (only ~30% of the EXPERT ThAr_REF peaks match within 0.4 px) |
+| `wc_gmos_R0329.xml`, `wc_flamingos1_mos_specbench.xml`, `wc_fire_echelle.xml`, `wc_expert_ehr.xml` | | | | Per-slitlet wavelength ranges for the GMOS R0329 mask, the specBench F1 MOS test, and FIRE and EXPERT per-order guesses |
 
 "?" = not recorded in the file; check before mixing a list with data calibrated in the other medium.
 
@@ -189,6 +191,7 @@ marked *not shipped* live with the user's configurations; copy them next to your
 | MEGARA (GTC) | LCB, LR-V | `megara_ThArNe_list.dat` | | -0.251 | 5000 - 6180 | J1107 (paul-megara) |
 | GMOS (Gemini) | B600 / R400-type, 3 CCDs | `CuAr_GMOS.dat`, `CuAr_GMOS_R0329_homemade.txt` | | 0.5 / 1.03 | 3300 - 7000 | OBJ_1 (`n_segments` 3, `wc_gmos.xml`), R0329 |
 | FIRE (Magellan) | echelle | | | | | (to be filled in) |
+| EXPERT3 (Dharma) | EHR echelle, 78 orders | `ThAr_EXPERT.dat` (THAR_REF arcs) | | -0.012 (blue) to -0.027 (red), per order | per order: `wc_expert_ehr.xml` | expert_2019-11-02 (not yet calibrating) |
 
 Imaging-only instruments (CIRCE, RHO, FourStar, EMIR imaging) need no line list.
 

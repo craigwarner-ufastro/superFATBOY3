@@ -36,6 +36,7 @@ the matching section here. New options are listed with their default.
 | Flamingos-2 longslit, 2017 data (XID6592), verified v2.4.31 | GPU + CPU | 96 science frames + standard through calibStarDivide; HeNeAr wavelength solution 0.059 px (EXCELLENT); flux agrees with the earlier reduction (correlation 1.0000, same file counts); GPU vs CPU: rectified 5e-6, wavelength-calibrated 5e-5, extracted 1e-4. `FLAMINGOS2_longslit_2017_template.xml` (the 2009 template is renamed `FLAMINGOS2_longslit_2009_template.xml`) |
 | FourStar (one exposure, 4 chips), verified v2.4.31 | GPU + CPU | `mosaicFourStar` (now in the package) and dark subtraction: 4196 x 4196 mosaic, 4.7% zero = chip gaps, GPU and CPU identical. Later imaging steps not run. `FOURSTAR_imaging_template.xml` |
 | FIRE (echelle, 21 orders), through rectification, v2.4.31 | GPU + CPU | Flats, dither sky subtraction and rectification of the 21 curved orders: identical through sky subtraction, rectified within 7e-5 (CPU frame one row taller). Wavelength calibration NOT validated: published per-order guesses (`data/config/wc_fire_echelle.xml`) gave 3 MARGINAL / 12 POOR / 4 skipped of 21. `FIRE_echelle_template.xml` |
+| EXPERT3 (Dharma 50" optical echelle, EHR, 2019-11-02), through extraction, v2.5.6 | GPU + CPU | 78 of ~93 orders traced (14 s tungsten), flat-fielded, rectified (`whole_chip`, traced on a tungsten frame, 0.10 px), extracted; every data product byte-identical GPU vs CPU (noise maps at rounding). Orders identified from the twilight-sky solar spectrum against the Kurucz flux atlas (m = 147 - slitlet). Wavelength calibration NOT working: ~30% of ThAr peaks match the list. `EXPERT_echelle_template.xml` |
 | Others | - | Not yet run through the refactored pipeline |
 
 ## Open issues
@@ -340,6 +341,7 @@ the matching section here. New options are listed with their default.
   `--no-editable`); a relative `--venv` is made absolute; prints a note when scipy >= 1.15 (also in requirements.txt). (2.4.15)
 
 ### Templates (data/templates)
+- `EXPERT_echelle_template.xml` (v2.5.6): EXPERT3 EHR echelle through extraction; wavelength calibration commented out (not yet working).
 - Every text file a template refers to now ships: new `data/config/region_files/` (LUCI, FISICA, FIRE, FLAMINGOS-1 MOS, MIRADAS SOS, GMOS R0329 regions) and `data/config/examples/` (off-source lists, F2 bad pixel mask list, geotran, specBench rectification databases), `wc_gmos_R0329.xml` and `wc_flamingos1_mos_specbench.xml`; line lists `osiris_hgar_blue.txt`, `CuAr_GMOS_R0329_homemade.txt`. `setup.py` package_data includes the sub-directories. Templates point to their example in a comment and say where the test dataset used a custom bad pixel mask or master flat (FITS, not shipped); the FIRE and FISICA templates use bare names for shipped files. New `GMOS_MOS_R0329_template.xml` (GPU run only). (2.5.2)
 - New templates `FISICA_MOS_template.xml`, `CIRCE_imaging_template.xml`, `FLAMINGOS2_longslit_2017_template.xml`, `FOURSTAR_imaging_template.xml`,
   `FIRE_echelle_template.xml` (through rectification; wavelength calibration block commented out). `FLAMINGOS2_longslit_template.xml` is renamed
@@ -359,6 +361,7 @@ the matching section here. New options are listed with their default.
   crowded-field settings; on-source dithers shown as the alternative). (2.4.19)
 
 ### Line lists (data/linelists)
+- `ThAr_EXPERT.dat` (v2.5.6): Lovis & Pepe 2007 (to air) + NIST red ThAr, blends flagged; and `data/config/wc_expert_ehr.xml`, per-order guesses from the solar spectrum. Both not yet validated.
 
 - `CuAr_GMOS_R0329_homemade.txt` is the `makeLineList.py --clean` flagged version: 24 of 69 testable lines (consistent offsets of at least 0.3 px over 3+ fits) are flagged -1. On the R0329 arc the median RMS drops from 0.31 to 0.20 px (in-sample; the 36 slitlets go from 13 satisfactory / 18 marginal / 5 poor to 2 excellent / 17 good / 14 satisfactory / 3 poor). (2.5.3)
 
@@ -415,6 +418,7 @@ the matching section here. New options are listed with their default.
 
 ### findSlitlets
 
+- **`order_shape_fallback`** (default `straight`, v2.5.6): `traceOrders` collects every slitlet's edges before building the slitmask; with `neighbors`, an edge that could not be traced, or whose shape differs from the median of its 2+2 nearest traced edges by more than `order_shape_max_deviation` (3 px, 95th percentile), takes that median shape. For echelle/fiber orders: on EXPERT (orders curving 220 px) a straight fallback edge, or a trace that wandered onto the next order while still passing the sigma test, made slitlets 1700-2100 px wide that swallowed their neighbors; 27 of 156 edges replaced, every order 16-52 px. Default unchanged (byte-identical slitmask path).
 - **Summary QA** (v2.5.5): `traceOrders` reports each slitlet's worst edge trace scatter (px, graded) and coverage (%), straight-fallback slitlets as failed, and the slitlet count against `slitlet_autodetect_nslits`; `traceSlitlets` reports its fit scatter.
 - `tracePeakLocalMax` (MEGARA fibers) crashed writing its QA image (`only length-1 arrays can be converted to
   Python scalars`): `ycoords[i]` holds every fiber at that x, and the 2.3.x scalar-`.astype` sweep made the cast a
@@ -451,6 +455,7 @@ the matching section here. New options are listed with their default.
   flat-divided frame 3.7x -> 1.2x the in-slit noise. (2.4.2)
 
 ### rectify
+- `traceMOSSkylineRectification` (`mos_find_lines_alternate_method = yes`): when the refit that sets a line's output position failed, `slitxin`/`slityin` had already been extended but `slitxout` was not, so the arrays went out of step and the fit crashed (`boolean index did not match ... 123 ... 125`). The refit now runs before anything is appended. Same code in main. (2.5.6)
 - MOS rectification mask (`crMask`) built from host copies of `xtrans_rect`/`ytrans_rect`: one could be CuPy and
   the other numpy (use_slitpos), crashing specBench on the GPU. (2.4.3)
 - Runaway continuum fits guarded by `rectify_max_transform_factor` (2.0); untransformed slits logged
@@ -524,6 +529,7 @@ the matching section here. New options are listed with their default.
 - Negative-index slice wraparound near the array edges (8 sites, pre-existing). (Sept 15)
 
 ### extractSpectra
+- `extract_method = full` used the whole chip `[0:ysize]` as the aperture of every slitlet, so with more than one slitlet every extracted spectrum was the same sum of all slitlets (EXPERT: 78 identical spectra). It now uses each slitlet's own range; one slitlet (longslit) is unchanged. Same code in main. (2.5.6)
 - findSpectra: the Gaussian fit that sets each aperture starts at the peak inside the detected range instead of its
   middle, and a fit with a negative amplitude or a centre outside its window falls back to the detected range (with
   a warning) instead of +/- 3 sigma of the bad fit. On the Flamingos-2 HK standard a one-sided shelf put the middle

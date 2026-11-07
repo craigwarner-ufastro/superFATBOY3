@@ -122,6 +122,8 @@ Ones listed in a region file are kept, but a `WARNING` is logged.
 | `boundary` | `10` | Don't trace within this many pixels of a segment's edge (MIRADAS: 100) |
 | `min_coverage_fraction` | `30` | A traced edge must cover at least this percentage of the slitlet to be used |
 | `max_residual_error` | `2.0` | Reject a fit whose residual scatter is bigger than this |
+| `order_shape_fallback` | `straight` | What an edge gets when its trace fails (too few points, low coverage, `max_residual_error`): `straight` = a straight line. `neighbors` = the median shape of its nearest traced edges (2 on each side); an edge whose shape differs from that median by more than `order_shape_max_deviation` (also an edge that passed the other checks but wandered onto the next order) is replaced the same way. Use `neighbors` for echelle and fiber orders, whose curvature changes smoothly from order to order (EXPERT): a straight edge on a strongly curved order makes a slitlet that cuts across its neighbors. |
+| `order_shape_max_deviation` | `3.0` | `order_shape_fallback = neighbors`: largest difference in pixels (95th percentile along the dispersion) between an edge and its neighbors' median shape |
 | `slitlet_trace_boxsize` | `21` | Width of the cut used for tracing in individual mode (MIRADAS: 51) |
 | `edge_extend_to_chip` | `no` | If one edge runs off the chip, extend the other rather than clipping it |
 | `write_plots` | `no` | Save QA plots as PNG |
@@ -629,7 +631,7 @@ Finds the spectra in each rectified, wavelength-calibrated frame and extracts th
 | Value | Behaviour |
 |---|---|
 | `auto` *(default)* | Sum the frame over an extraction box (`extract_xlo` to `extract_xhi`, by default the full width) to get a 1-d cut across the slit, and find peaks above `extract_sigma` with at least `extract_min_width` pixels of width, up to `extract_nspec` spectra per slitlet. Use a narrow box centred on a bright emission line to find an emission-line-only spectrum. |
-| `full` | Extract the whole frame as one spectrum |
+| `full` | Extract the whole slit as one spectrum: the whole frame for longslit, each slitlet's (order's) full width for MOS and echelle data (before v2.5.6 every slitlet got the whole frame) |
 | `manual` | You give the y-range with `extract_ylo` and `extract_yhi` (a comma-separated list for several spectra) |
 | `semi` | Automatic finding, but only within the y-range `extract_ylo` to `extract_yhi` you give |
 | `filename.xml` | Locations read from an XML file |

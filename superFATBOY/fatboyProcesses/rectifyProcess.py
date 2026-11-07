@@ -5421,17 +5421,18 @@ class rectifyProcess(fatboyProcess):
                 #Check coverage fraction
                 covfrac = len(xcoords)*100.0/len(ys)
                 if (covfrac >= minCovFrac):
-                    slitxin.extend(xcoords)
-                    slityin.extend(ycoords)
                     if (useAlternate):
                         #update currXout - needs to be based on a consistent yinit
                         #Fit 2nd order polynomial to remaining datapoints and evaluate at yref
+                        #Refit before appending: a failed fit used to skip only slitxout and leave the lists different lengths
                         yref = (slitylo+slityhi)//2+ylo
                         try:
                             lsq = leastsq(polyResiduals, p, args=(ycoords,xcoords,order))
                         except Exception as ex:
                             continue
                         currXout = polyFunction(lsq[0], yref, order)
+                    slitxin.extend(xcoords)
+                    slityin.extend(ycoords)
                     slitxout.extend([currXout]*len(xcoords))
                     nlines += 1
                     qavalue = -50000

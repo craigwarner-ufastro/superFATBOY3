@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fatboy>
+<!-- EXPERT3 (EXoPlanet TRacker, UF's Dharma 50" telescope, Mt. Lemmon) cross-dispersed optical echelle, EHR mode (R ~ 80,000 measured from ThAr
+     line widths, ~4 px FWHM).  Verified in GPU and CPU mode THROUGH EXTRACTION on the 2019-11-02 data (bias, 14 s tungsten flats, THAR_REF arcs,
+     twilight sky and stars): 78 orders traced, flat-fielded, rectified and extracted.  Wavelength calibration is NOT yet working: see the commented
+     block at the end of <processes>.
+
+     Setup specifics:
+       * Files are fpacked (EXPERT3.<UT timestamp>.fits.fz, image in extension 1, PMT exposure-meter counts in extension 2).  Select frames with
+         <timestamp> windows (prefix "EXPERT3.", format %Y-%m-%dT%H:%M:%S) and set every node's type: OBSTYPE is always SCIENCE; the frame kind is in
+         EXPTYPE (BIAS, TUNG = tungsten flat, THAR / THAR_REF = arcs, STAR, SKY = twilight sky, TIO = tungsten through the iodine cell).
+       * grism_keyword = SPECMASK, not SPECMODE: superFATBOY writes its own spectral mode into a SPECMODE keyword, which breaks calibration matching.
+       * Dispersion along y, wavelength DECREASING with y; ~93 orders (echelle orders ~160 to ~68, ~3830-9000 A) stacked in x, 70 px apart in the
+         blue to 25 px in the red, each holding 4 fibers (~5 px pitch, blended, ~22 px in all) that all see the same light, so each order is one slitlet.
+       * findSlitlets: slitlet_validity_max_flat_roughness = 0 (the 4-fiber profile is not a smooth slit) and order_shape_fallback = neighbors
+         (orders curve ~220 px; a straight fallback edge makes a slitlet that cuts across its neighbors).  The 14 s tungsten finds 78 orders
+         (m 146-69); the bluest ~14 are too faint in it (the 280 s flats light them but saturate orders ~51-73).
+       * rectify: whole_chip, continua traced on a bias-subtracted tungsten frame (the stars are faint), no sky/arc-line rectification (lines tilt
+         0.1-0.15 px across an order).  THAR_REF lights all orders; THAR has no lines in the ~20 reddest.
+       * No sky subtraction (no sky fiber).  extract_method = full sums all 4 fibers of each order. -->
+<queries>
+  <dataset dir="/path/to/EXPERT/data/" datatype="spectrum">
+    <!-- objects: one node per target (timestamp windows of its frames).  The twilight sky (solar spectrum) is bright and useful as a check. -->
+    <object type="object" name="solar" prefix="EXPERT3.">
+      <timestamp start="2019-11-02T19:34:00" stop="2019-11-02T19:47:00" format="%Y-%m-%dT%H:%M:%S"/>
+      <property name="specmode" value="mos"/>
+      <property name="dispersion" value="vertical"/>
+    </object>
+    <object type="object" name="HD10476" prefix="EXPERT3.">
+      <timestamp start="2019-11-02T03:22:00" stop="2019-11-02T03:23:00" format="%Y-%m-%dT%H:%M:%S"/>
+      <property name="specmode" value="mos"/>
+      <property name="dispersion" value="vertical"/>
+    </object>
+
+    <calib name="bias" type="bias" prefix="EXPERT3.">
+      <timestamp start="2019-11-02T21:14:00" stop="2019-11-02T21:24:00" format="%Y-%m-%dT%H:%M:%S"/>
+    </calib>
+    <!-- 14 s tungsten flats (the 280 s ones saturate orders ~51-73) -->
+    <calib name="tung14" type="flat" prefix="EXPERT3.">
+      <timestamp start="2019-11-02T21:25:00" stop="2019-11-02T21:36:00" format="%Y-%m-%dT%H:%M:%S"/>
+      <property name="flat_type" value="lamp_on"/>
+      <property name="specmode" value="mos"/>
+      <property name="dispersion" value="vertical"/>
+    </calib>
+    <!-- THAR_REF lights all 93 orders (THAR has no lines in the ~20 reddest) -->
+    <calib name="thar_ref" type="arclamp" prefix="EXPERT3.">
+      <timestamp start="2019-11-02T22:19:00" stop="2019-11-02T22:40:00" format="%Y-%m-%dT%H:%M:%S"/>
+      <property name="specmode" value="mos"/>
+      <property name="dispersion" value="vertical"/>
+    </calib>
+  </dataset>
+</queries>
+
+<processes>
+  <process name="noisemap">
+    <option name="write_output" value="yes"/>
+  </process>
+
+  <process name="biasSubtract">
+    <option name="prompt_for_missing_bias" value="no"/>
+    <option name="write_calib_output" value="yes"/>
+    <option name="write_output" value="yes"/>
+    <option name="write_noisemaps" value="yes"/>
+  </process>
+
+  <process name="createMasterArclamps">
+    <option name="write_calib_output" value="yes"/>
+  </process>
+
+  <process name="findSlitlets">
+    <option name="slitlet_autodetect_x" value="2048"/>
+    <!-- the 4-fiber profile across an order is not smooth, so the slit validity (flat roughness) check does not apply -->
+    <option name="slitlet_validity_max_flat_roughness" value="0"/>
+    <option name="trace_slitlets_individually" value="yes"/>
+    <!-- orders curve ~220 px: an edge that fails or wanders onto the next order takes its neighbors' shape -->
+    <option name="order_shape_fallback" value="neighbors"/>
+    <option name="fit_order" value="4"/>
+    <option name="write_output" value="yes"/>
+    <option name="write_calib_output" value="yes"/>
+    <option name="write_plots" value="yes"/>
+  </process>
+
+  <process name="flatDivideSpec">
+    <option name="flat_method" value="dome_on"/>
+    <option name="prompt_for_missing_flat" value="no"/>
+    <option name="write_calib_output" value="yes"/>
+    <option name="write_output" value="yes"/>
+    <option name="write_noisemaps" value="yes"/>
+  </process>
+  <!-- no sky subtraction: there is no sky fiber -->
+  <process name="rectify">
+    <option name="use_arclamps" value="yes"/>
+    <!-- one continuum per order cannot constrain a per-order surface: fit one surface to all order traces -->
+    <option name="mos_mode" value="whole_chip"/>
+    <!-- the stars are too faint to trace: trace the order curvature on a bias-subtracted tungsten frame -->
+    <!-- this file is written by biasSubtract (write_output = yes) earlier in the same run -->
+    <calib name="mos_continua_frames" value="/path/to/output/biasSubtracted/bs_tung14.000001.fits"/>
+    <option name="max_continua_per_slit" value="1"/>
+    <option name="mos_fit_order" value="4"/>
+    <option name="continuum_find_xlo" value="1948"/>
+    <option name="continuum_find_xhi" value="2148"/>
+    <option name="continuum_trace_xinit" value="2048"/>
+    <option name="mos_double_subtract_continua" value="no"/>
+    <!-- ThAr lines tilt by only 0.1-0.15 px across an order (FWHM 4 px): straighten the orders only -->
+    <option name="rectify_sky" value="no"/>
+    <option name="drihizzle_kernel" value="point_replace"/>
+    <option name="drihizzle_dropsize" value="1"/>
+    <option name="write_calib_output" value="yes"/>
+    <option name="write_output" value="yes"/>
+    <option name="write_noisemaps" value="yes"/>
+    <option name="write_plots" value="yes"/>
+  </process>
+
+  <!-- Wavelength calibration is NOT yet working for EXPERT (see CHANGELOG / docs/instruments.md).  The per-order guesses
+       (data/config/wc_expert_ehr.xml, from the solar spectrum, ~3 px at the order centers) identify the ThAr lines (5-14 central
+       matches per order vs ~1 by chance), but only ~30% of the detected ThAr peaks have an unblended counterpart in ThAr_EXPERT.dat
+       within 0.4 px, and neither the 3-brightest-lines match nor the line vote finds a solution.  The arc is also offset from the
+       solar guesses by -3 to -13 px (THAR_REF fiber vs sky fiber, or a guess error in the red).
+  <process name="wavelengthCalibrate">
+    <option name="calibrate_slitlets_individually" value="yes"/>
+    <option name="use_arclamps" value="yes"/>
+    <option name="line_list" value="ThAr_EXPERT.dat"/>
+    <option name="wavelength_calibration_file" value="wc_expert_ehr.xml"/>
+    <option name="fit_order" value="3"/>
+    <option name="wavecal_initial_method" value="vote"/>
+    <option name="wavecal_vote_scale_range" value="0.97,1.03"/>
+    <option name="wavecal_fallback" value="learned,neighbor,trend"/>
+    <option name="resample_to_common_scale" value="no"/>
+    <option name="write_calib_output" value="yes"/>
+    <option name="write_output" value="yes"/>
+    <option name="write_noisemaps" value="yes"/>
+    <option name="write_plots" value="yes"/>
+  </process>
+  -->
+
+  <process name="extractSpectra">
+    <option name="extract_method" value="full"/>
+    <option name="extract_weighting" value="linear"/>
+    <option name="write_fits_table" value="yes"/>
+    <option name="write_output" value="yes"/>
+    <option name="write_noisemaps" value="yes"/>
+  </process>
+</processes>
+
+<parameters>
+  <param name="outputdir" value="/path/to/output"/>
+  <param name="overwrite_files" value="no"/>
+  <param name="quick_start_file" value="qs.dat"/>
+  <param name="exptime_keyword" value="EXPTIME"/>
+  <param name="gain_keyword" value="GAIN"/>
+  <param name="readnoise_keyword" value="RDNOISE"/>
+  <!-- not SPECMODE: superFATBOY writes its own spectral mode into a SPECMODE keyword -->
+  <param name="grism_keyword" value="SPECMASK"/>
+  <param name="object_keyword" value="OBJECT"/>
+  <param name="debug_mode" value="no"/>
+  <param name="verbosity" value="normal"/>
+  <param name="gpumode" value="yes"/>
+</parameters>
+</fatboy>

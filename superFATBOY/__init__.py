@@ -1,6 +1,6 @@
 #print "__init__ main"
 #from fatboyDatabase import fatboyDatabase
-__version = "2.5.5"
+__version = "2.5.6"
 __version__ = __version
 __build = "9/30/26"
 __build__ = __build

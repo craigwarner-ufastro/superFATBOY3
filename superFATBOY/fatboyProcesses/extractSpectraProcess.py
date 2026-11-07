@@ -845,7 +845,11 @@ class extractSpectraProcess(fatboyProcess):
                     oned[lowExp] = np.median(oned[~lowExp])
 
             if (extract_method == "full"):
-                specList.append(np.array([0, ysize, j + 1]))
+                if (nslits > 1):
+                    #MOS / echelle orders: the whole slitlet (the full chip summed every slitlet into the same spectrum)
+                    specList.append(np.array([ylos[j], yhis[j], j + 1]))
+                else:
+                    specList.append(np.array([0, ysize, j + 1]))
             elif (extract_method == "manual"):
                 if (isinstance(extract_ylo, list) and isinstance(extract_yhi, list)):
                     #Case of extract_ylo, extract_yhi comma separated list

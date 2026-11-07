@@ -133,6 +133,7 @@ and what has been validated.
 | [`CIRCE_imaging_template.xml`](../superFATBOY/data/templates/CIRCE_imaging_template.xml) | CIRCE (GTC), near-IR imaging | Off-source nebula sky, section remerge, triangles with chained matching for large dithers over a sparse field |
 | [`FOURSTAR_imaging_template.xml`](../superFATBOY/data/templates/FOURSTAR_imaging_template.xml) | FourStar (Magellan), near-IR imaging | Four chips mosaiced into one frame first (`mosaicFourStar`), then dark subtraction; later steps are for you to add |
 | [`FIRE_echelle_template.xml`](../superFATBOY/data/templates/FIRE_echelle_template.xml) | FIRE (Magellan), near-IR echelle | 21 region-file orders through rectification; wavelength calibration is not validated |
+| [`EXPERT_echelle_template.xml`](../superFATBOY/data/templates/EXPERT_echelle_template.xml) | EXPERT3 (UF Dharma 50"), optical fiber-fed echelle | fpacked files selected by `<timestamp>`, 78 orders of 4 fibers, rectification traced on a tungsten frame, extraction; wavelength calibration not yet working |
 
 No template for your instrument? Start from the general template for your observing mode - `GENERAL_imaging_IR`, `GENERAL_imaging_optical`, `GENERAL_spectroscopy_longslit_IR`, `GENERAL_spectroscopy_longslit_optical`, `GENERAL_spectroscopy_MOS_IR` or `GENERAL_spectroscopy_MOS_optical` (each `_template.xml`, same folder). See [Instruments and templates](instruments.md#general-templates).
 

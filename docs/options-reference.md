@@ -2,7 +2,7 @@
 
 *[Docs home](README.md)*
 
-**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.0.
+**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.5.
 Run `superFatboy3.py -list` yourself for the live list, or regenerate this file with
 `python3 docs/gen_options_reference.py`. For prose descriptions of what each process does, see the
 [process guide](processes/README.md).
@@ -386,6 +386,8 @@ Set in the `<parameters>` section of the XML file with `<param name="..." value=
 | `min_coverage_fraction` | `30` | Minimum percentage of a slitlet to trace out to be valid for a fit, default 30% |
 | `n_segments` | `1` | Number of piecewise functions to fit.  Should be 2 for MIRADAS, 1 for most other cases. |
 | `narrow_gaps_between_slitlets` | `no` | Set to yes for closely packed slitlets whose boundaries are only a dip in flux rather than a drop to background.  cross_correlation edge tracing rejects any datapoint failing the cut1d_max_threshold (peak vs lower quartile) check, which assumes one side of every edge is dark background, so every datapoint along a packed boundary is rejected. With yes, such a datapoint is measured with local_minimum instead.  Unlike auto, which switches a whole edge only when it finds 0 datapoints, this switches point by point, so it also handles an edge that is a step along part of the slit and packed along the rest. |
+| `order_shape_fallback` | `straight` | traceOrders only.  straight (default) = an edge whose trace fails (too few points, low coverage, high residuals) gets a straight line, as before.  neighbors = for echelle or fiber orders whose curvature changes smoothly from order to order: an edge whose trace fails, or whose shape differs from the median shape of its nearest traced edges (2 on each side) by more than order_shape_max_deviation, gets that median shape instead.  A straight edge on a strongly curved order makes a slitlet region that cuts across its neighbors. |
+| `order_shape_max_deviation` | `3.0` | order_shape_fallback = neighbors only.  Largest allowed difference in pixels (95th percentile along the dispersion direction) between a traced edge and the median shape of its neighboring edges before the edge is replaced. |
 | `order_step_size` | `5` | Step size in pixels for tracing out orders, default = 5. |
 | `padding` | `0` | Number of pixels to pad slitlets by on each side, into the empty rows between slitlets.  A gap narrower than 2*padding is split between its two neighbors so slitlets never overlap.  Applies to all tracing methods.  Default=0 |
 | `region_file` | `None` | .reg, .xml, or .txt file describing slitlets |

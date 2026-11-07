@@ -673,6 +673,10 @@ class findSlitletProcess(fatboyProcess):
         self._optioninfo.setdefault('max_residual_error', 'Maximum sigma of residuals to fit to be rejected as an invalid fit, default 1.0')
         self._options.setdefault('min_coverage_fraction', '30')
         self._optioninfo.setdefault('min_coverage_fraction', 'Minimum percentage of a slitlet to trace out to be valid for a fit, default 30%')
+        self._options.setdefault('order_shape_fallback', 'straight')
+        self._optioninfo.setdefault('order_shape_fallback', 'traceOrders only.  straight (default) = an edge whose trace fails (too few points, low coverage, high residuals) gets a straight line, as before.  neighbors = for echelle or fiber orders whose curvature changes smoothly from order to order: an edge whose trace fails, or whose shape differs from the median shape of its nearest traced edges (2 on each side) by more than order_shape_max_deviation, gets that median shape instead.  A straight edge on a strongly curved order makes a slitlet region that cuts across its neighbors.')
+        self._options.setdefault('order_shape_max_deviation', '3.0')
+        self._optioninfo.setdefault('order_shape_max_deviation', 'order_shape_fallback = neighbors only.  Largest allowed difference in pixels (95th percentile along the dispersion direction) between a traced edge and the median shape of its neighboring edges before the edge is replaced.')
         self._options.setdefault('narrow_gaps_between_slitlets', 'no')
         self._optioninfo.setdefault('narrow_gaps_between_slitlets', 'Set to yes for closely packed slitlets whose boundaries are only a dip in flux\nrather than a drop to background.  cross_correlation edge tracing rejects any datapoint\nfailing the cut1d_max_threshold (peak vs lower quartile) check, which assumes one side of\nevery edge is dark background, so every datapoint along a packed boundary is rejected.\nWith yes, such a datapoint is measured with local_minimum instead.  Unlike auto, which\nswitches a whole edge only when it finds 0 datapoints, this switches point by point, so\nit also handles an edge that is a step along part of the slit and packed along the rest.')
         self._options.setdefault('n_segments', '1')
@@ -1074,6 +1078,83 @@ class findSlitletProcess(fatboyProcess):
         self.reportQA(fdu, "slitlet trace coverage (%)", cov, grade=covgrade, detail=("slit "+str(slitidx+1)+": only "+formatNum(cov)+"% of the edge traced") if covgrade != "good" else None)
     #end reportSlitTraceQA
 
+    #order_shape_fallback = neighbors: give an edge that could not be traced, or whose shape disagrees with its
+    #neighbors (an edge trace that wandered onto the next order), the median shape of its nearest good edges.
+    #allZ1[slit] = [lower curve, upper curve]; edgeFallbacks[slit] = [lower failed, upper failed].  Edits allZ1 in place.
+    def replaceEdgesFromNeighbors(self, fdu, allZ1, edgeFallbacks, sylo, syhi, slitx, xsize, maxShapeDev, nside=2):
+        nslits = len(allZ1)
+        edges = [] #(position at slitx, slit index, 0=lower/1=upper)
+        for j in range(nslits):
+            edges.append((float(sylo[j]), j, 0))
+            edges.append((float(syhi[j]), j, 1))
+        edges.sort()
+        pos = np.array([e[0] for e in edges])
+        #shape of each edge, zero at its own slitx
+        shapes = []
+        for (p, j, k) in edges:
+            curve = np.asarray(allZ1[j][k], dtype=np.float64)
+            shapes.append(curve - curve[int(slitx[j])])
+        traced = np.array([not edgeFallbacks[e[1]][e[2]] for e in edges])
+
+        #Median shape of the nside nearest pool edges on each side of edge i, zeroed at x0
+        def predictShape(i, pool, x0):
+            below = [n for n in range(i-1, -1, -1) if pool[n]][:nside]
+            above = [n for n in range(i+1, len(edges)) if pool[n]][:nside]
+            nbrs = below+above
+            if (len(nbrs) == 0):
+                return None
+            L = min([len(shapes[n]) for n in nbrs])
+            stack = np.array([shapes[n][:L] - shapes[n][x0] for n in nbrs])
+            return np.median(stack, 0)
+
+        #1) flag traced edges whose shape disagrees with their traced neighbors
+        flagged = np.zeros(len(edges), dtype=bool)
+        devs = np.zeros(len(edges))
+        for i in range(len(edges)):
+            if (not traced[i]):
+                continue
+            x0 = int(slitx[edges[i][1]])
+            pred = predictShape(i, traced, x0)
+            if (pred is None):
+                continue
+            L = min(len(pred), len(shapes[i]))
+            diff = np.abs(shapes[i][:L]-pred[:L])[10:L-10]
+            if (diff.size == 0):
+                continue
+            devs[i] = np.percentile(diff, 95)
+            if (devs[i] > maxShapeDev):
+                flagged[i] = True
+        good = traced & ~flagged
+        if (good.sum() < 2):
+            print("findSlitletProcess::replaceEdgesFromNeighbors> WARNING: fewer than 2 edges traced well for "+fdu.getFullId()+"; edges left as they are.")
+            self._log.writeLog(__name__, "fewer than 2 edges traced well for "+fdu.getFullId()+"; edges left as they are.", type=fatboyLog.WARNING)
+            return
+        #2) replace failed and flagged edges with the median shape of their good neighbors
+        nrep = 0
+        for i in range(len(edges)):
+            if (good[i]):
+                continue
+            (p, j, k) = edges[i]
+            x0 = int(slitx[j])
+            pred = predictShape(i, good, x0)
+            if (pred is None):
+                continue
+            curve = np.zeros(len(allZ1[j][k]))
+            L = min(len(curve), len(pred))
+            curve[:L] = pred[:L]
+            allZ1[j][k] = curve
+            nrep += 1
+            edgeName = "lower" if (k == 0) else "upper"
+            if (flagged[i]):
+                reason = "its shape differs from its neighbors' by "+formatNum(devs[i])+" px (> order_shape_max_deviation = "+str(maxShapeDev)+")"
+            else:
+                reason = "it could not be traced"
+            print("findSlitletProcess::replaceEdgesFromNeighbors> Slit "+str(j+1)+" "+edgeName+" edge: "+reason+".  Using the median shape of its neighboring edges.")
+            self._log.writeLog(__name__, "Slit "+str(j+1)+" "+edgeName+" edge: "+reason+".  Using the median shape of its neighboring edges.", type=fatboyLog.WARNING)
+        print("findSlitletProcess::replaceEdgesFromNeighbors> "+str(nrep)+" of "+str(len(edges))+" edges for "+fdu.getFullId()+" given their neighbors' shape ("+str(int((~traced).sum()))+" not traced, "+str(int(flagged.sum()))+" inconsistent).")
+        self._log.writeLog(__name__, str(nrep)+" of "+str(len(edges))+" edges for "+fdu.getFullId()+" given their neighbors' shape ("+str(int((~traced).sum()))+" not traced, "+str(int(flagged.sum()))+" inconsistent).")
+    #end replaceEdgesFromNeighbors
+
     def traceOrders(self, fdu, calibs):
         ###*** For purposes of traceOrders algorithm, X = dispersion direction and Y = cross-dispersion direction ***###
         ###*** It will trace out and fit Y = f(X) ***###
@@ -1102,6 +1183,8 @@ class findSlitletProcess(fatboyProcess):
         cut1d_max_threshold = float(self.getOption("cut1d_max_threshold", fdu.getTag()))
         narrow_gaps = (self.getOption("narrow_gaps_between_slitlets", fdu.getTag()).lower() == "yes")
         maxResidualError = float(self.getOption("max_residual_error", fdu.getTag()))
+        shapeFallback = self.getOption("order_shape_fallback", fdu.getTag()).lower()
+        maxShapeDev = float(self.getOption("order_shape_max_deviation", fdu.getTag()))
         edge_detection_method = self.getOption("edge_detection_method", fdu.getTag()).lower()
         local_min_depth_threshold = float(self.getOption("local_min_depth_threshold", fdu.getTag()))
         local_min_search_radius = int(self.getOption("local_min_search_radius", fdu.getTag()))
@@ -1239,6 +1322,9 @@ class findSlitletProcess(fatboyProcess):
         #segment, because their curvature could not be reliably traced.  A few bad
         #slitlets shouldn't cost us all the good ones -- see the check after this loop.
         n_slit_failures = 0
+        #Edge curves of every slitlet, collected first so that edges can be checked against their neighbors
+        allZ1 = []
+        allEdgeFallbacks = []
         #Loop over each slitlet and trace out top and bottom of slitlet
         t = time.time()
         for slitidx in range(nslits):
@@ -1251,6 +1337,8 @@ class findSlitletProcess(fatboyProcess):
             yvals = [sylo[slitidx], syhi[slitidx]]
             #z1 holds zero point corrected output results of traces
             z1 = []
+            #For each edge: True if any segment of it got the straight fallback (no usable trace)
+            edge_fallbacks = []
             #Process ylo and yhi for each slitlet
             #syval = slit y-value
 
@@ -1275,6 +1363,7 @@ class findSlitletProcess(fatboyProcess):
                     xs += list(range(xstride*(seg+1)-bndry, xstride*seg+bndry, -1*step))
 
             for syval in yvals:
+                edge_fb = False
                 #1-d cut of central 11 pixels of flat in cross-dispersion direction
                 #Only look at 21 pixel box in dispersion direction => 21x11 box => 21 pixel 1-d line
                 ylo_slit = syval-halfbox
@@ -1663,6 +1752,7 @@ class findSlitletProcess(fatboyProcess):
                     sxhi = xstride*(seg+1)
                     segmask = (xcoords >= sxlo)*(xcoords < sxhi)
                     if (segmask.sum() < 5):
+                        edge_fb = True
                         if (seg == 0):
                             z1.append(np.zeros(xstride))
                             yf0 = 0
@@ -1707,6 +1797,7 @@ class findSlitletProcess(fatboyProcess):
                         print("findSlitletProcess::traceOrders> ERROR: Could not trace "+seg_name+"Slit "+str(slitidx+1)+" for "+fdu.getFullId()+": "+str(ex)+".  Using a straight (uncurved) fallback for this segment.")
                         self._log.writeLog(__name__, "Could not trace "+seg_name+"Slit "+str(slitidx+1)+" for "+fdu.getFullId()+": "+str(ex)+".  Using a straight (uncurved) fallback for this segment.", type=fatboyLog.ERROR)
                         slit_degraded = True
+                        edge_fb = True
                         if (seg == 0):
                             z1.append(np.zeros(xstride))
                             yf0 = 0
@@ -1746,6 +1837,7 @@ class findSlitletProcess(fatboyProcess):
                         segBad = True
                     if (segBad):
                         slit_degraded = True
+                        edge_fb = True
                         if (seg == 0):
                             z1.append(np.zeros(xstride))
                             yf0 = 0
@@ -1760,6 +1852,7 @@ class findSlitletProcess(fatboyProcess):
                         print("findSlitletProcess::traceOrders> ERROR: Could not trace "+seg_name+"Slit "+str(slitidx+1)+" for "+fdu.getFullId()+": "+str(ex)+".  Using a straight (uncurved) fallback for this segment.")
                         self._log.writeLog(__name__, "Could not trace "+seg_name+"Slit "+str(slitidx+1)+" for "+fdu.getFullId()+": "+str(ex)+".  Using a straight (uncurved) fallback for this segment.", type=fatboyLog.ERROR)
                         slit_degraded = True
+                        edge_fb = True
                         if (seg == 0):
                             z1.append(np.zeros(xstride))
                             yf0 = 0
@@ -1799,10 +1892,21 @@ class findSlitletProcess(fatboyProcess):
                             for xi in range(xval-1,xval+2):
                                 dist = math.sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
                                 qaData[xi,yi] = -50000/((1+dist)**2)
+                edge_fallbacks.append(edge_fb)
             #end for syval
             if (slit_degraded):
                 n_slit_failures += 1
             self.reportSlitTraceQA(fdu, slitidx, slit_covs, slit_sigmas, slit_degraded, minCovFrac, maxResidualError)
+            allZ1.append(z1)
+            allEdgeFallbacks.append(edge_fallbacks)
+        #end for slitidx
+
+        if (shapeFallback == "neighbors"):
+            self.replaceEdgesFromNeighbors(fdu, allZ1, allEdgeFallbacks, sylo, syhi, slitx, xsize, maxShapeDev)
+
+        #Build the slitmask from the traced (or replaced) edges
+        for slitidx in range(nslits):
+            z1 = allZ1[slitidx]
             #Update slitmask
             ylo = sylo[slitidx]-z1[0][int(slitx[slitidx])]-1
             yhi = syhi[slitidx]-z1[1][int(slitx[slitidx])]
