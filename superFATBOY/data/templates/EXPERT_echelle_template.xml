@@ -152,6 +152,10 @@
   <!-- not SPECMODE: superFATBOY writes its own spectral mode into a SPECMODE keyword -->
   <param name="grism_keyword" value="SPECMASK"/>
   <param name="object_keyword" value="OBJECT"/>
+  <!-- EXPERT is fiber fed, no dithers: RA/DEC (degrees) are the target's catalog position, identical on repeat visits.
+       STAR frames have them; SKY, TUNG, THAR and BIAS frames have none, so those still log a harmless missing-RA/DEC warning. -->
+  <param name="ra_keyword" value="RA"/>
+  <param name="dec_keyword" value="DEC"/>
   <param name="debug_mode" value="no"/>
   <param name="verbosity" value="normal"/>
   <param name="gpumode" value="yes"/>

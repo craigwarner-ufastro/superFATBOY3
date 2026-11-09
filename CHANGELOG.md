@@ -342,6 +342,7 @@ the matching section here. New options are listed with their default.
 
 ### Templates (data/templates)
 - `EXPERT_echelle_template.xml` (v2.5.6): EXPERT3 EHR echelle through extraction; wavelength calibration commented out (not yet working).
+- `EXPERT_echelle_template.xml` (v2.5.7): `ra_keyword = RA`, `dec_keyword = DEC`. EXPERT is fiber fed with no dithers; RA/DEC (degrees) are the target's catalog position (no RAOFFSET/DECOFFSE). SKY/TUNG/THAR/BIAS frames carry no coordinates and still log a missing-keyword warning.
 - Every text file a template refers to now ships: new `data/config/region_files/` (LUCI, FISICA, FIRE, FLAMINGOS-1 MOS, MIRADAS SOS, GMOS R0329 regions) and `data/config/examples/` (off-source lists, F2 bad pixel mask list, geotran, specBench rectification databases), `wc_gmos_R0329.xml` and `wc_flamingos1_mos_specbench.xml`; line lists `osiris_hgar_blue.txt`, `CuAr_GMOS_R0329_homemade.txt`. `setup.py` package_data includes the sub-directories. Templates point to their example in a comment and say where the test dataset used a custom bad pixel mask or master flat (FITS, not shipped); the FIRE and FISICA templates use bare names for shipped files. New `GMOS_MOS_R0329_template.xml` (GPU run only). (2.5.2)
 - New templates `FISICA_MOS_template.xml`, `CIRCE_imaging_template.xml`, `FLAMINGOS2_longslit_2017_template.xml`, `FOURSTAR_imaging_template.xml`,
   `FIRE_echelle_template.xml` (through rectification; wavelength calibration block commented out). `FLAMINGOS2_longslit_template.xml` is renamed
