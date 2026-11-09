@@ -2,7 +2,7 @@
 
 *[Docs home](README.md)*
 
-**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.5.
+**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.8.
 Run `superFatboy3.py -list` yourself for the live list, or regenerate this file with
 `python3 docs/gen_options_reference.py`. For prose descriptions of what each process does, see the
 [process guide](processes/README.md).
@@ -386,15 +386,24 @@ Set in the `<parameters>` section of the XML file with `<param name="..." value=
 | `min_coverage_fraction` | `30` | Minimum percentage of a slitlet to trace out to be valid for a fit, default 30% |
 | `n_segments` | `1` | Number of piecewise functions to fit.  Should be 2 for MIRADAS, 1 for most other cases. |
 | `narrow_gaps_between_slitlets` | `no` | Set to yes for closely packed slitlets whose boundaries are only a dip in flux rather than a drop to background.  cross_correlation edge tracing rejects any datapoint failing the cut1d_max_threshold (peak vs lower quartile) check, which assumes one side of every edge is dark background, so every datapoint along a packed boundary is rejected. With yes, such a datapoint is measured with local_minimum instead.  Unlike auto, which switches a whole edge only when it finds 0 datapoints, this switches point by point, so it also handles an edge that is a step along part of the slit and packed along the rest. |
+| `order_edge_fraction` | `0.1` | slitlet_autodetect_method = order_peaks and trace_order_centers: an order's edges are where the smoothed cut falls to this fraction of its peak height above the floor of the valley next to it.  0.1 keeps essentially all of the flux; 0.5 = half maximum. |
+| `order_peak_min_separation` | `12` | slitlet_autodetect_method = order_peaks: minimum distance in pixels between order peaks. |
+| `order_peak_min_sigma` | `4.0` | slitlet_autodetect_method = order_peaks: minimum prominence of an order peak in the smoothed cut, in units of the per-pixel noise of the unsmoothed cut. |
+| `order_peak_nrows` | `21` | slitlet_autodetect_method = order_peaks and trace_order_centers: number of rows along the dispersion direction medianed into each cross-dispersion cut. |
+| `order_peak_smoothing` | `3.0` | slitlet_autodetect_method = order_peaks and trace_order_centers: sigma in pixels of the Gaussian that smooths each cut across the dispersion direction, so that an order's fibers (or a slit's structure) blend into one peak.  About 0.6 x the fiber pitch x (fibers per order - 1); 3 for EXPERT (4 fibers, 5 px pitch). |
 | `order_shape_fallback` | `straight` | traceOrders only.  straight (default) = an edge whose trace fails (too few points, low coverage, high residuals) gets a straight line, as before.  neighbors = for echelle or fiber orders whose curvature changes smoothly from order to order: an edge whose trace fails, or whose shape differs from the median shape of its nearest traced edges (2 on each side) by more than order_shape_max_deviation, gets that median shape instead.  A straight edge on a strongly curved order makes a slitlet region that cuts across its neighbors. |
 | `order_shape_max_deviation` | `3.0` | order_shape_fallback = neighbors only.  Largest allowed difference in pixels (95th percentile along the dispersion direction) between a traced edge and the median shape of its neighboring edges before the edge is replaced. |
 | `order_step_size` | `5` | Step size in pixels for tracing out orders, default = 5. |
+| `order_trace_min_sigma` | `2.3` | trace_order_centers: minimum height of the order peak above its local floor, in units of the per-pixel noise of the unsmoothed cut, to accept a trace point.  Smoothing lowers the noise by ~3x, so 2.3 is about a 7 sigma detection. |
+| `order_trace_step` | `8` | trace_order_centers: step in pixels along the dispersion direction between trace points. |
+| `order_trace_window` | `6` | trace_order_centers: half-width in pixels of the window around the predicted order center searched for the peak at each step. |
 | `padding` | `0` | Number of pixels to pad slitlets by on each side, into the empty rows between slitlets.  A gap narrower than 2*padding is split between its two neighbors so slitlets never overlap.  Applies to all tracing methods.  Default=0 |
 | `region_file` | `None` | .reg, .xml, or .txt file describing slitlets |
 | `slitlet_attempt_autocorrect` | `no` | If slitlets found does not match slitlet_autodetect_nslits attempt to auto-correct before failing. |
 | `slitlet_autocorrect_gap_size` | `None` | Correct auto-detected slitlets to have uniform gaps between slitlets of this size. |
 | `slitlet_autodetect_arc_min_corr` | `0.9` | For slitlet_autodetect_source = arclamp or both: minimum correlation between adjacent rows of the high-pass filtered arclamp for them to be part of the same slitlet. |
 | `slitlet_autodetect_boxsize` | `5` | Boxsize for auto-detecting slitlets |
+| `slitlet_autodetect_method` | `steps` | How slitlets are found in the 1-d cut of the master flat at slitlet_autodetect_x when there is no region file: steps (default) = flux steps against one background level for the whole cut (extractSpectra). order_peaks = for echelle or fiber orders: median order_peak_nrows rows, smooth by order_peak_smoothing so each order is one peak, find peaks by prominence, and put each order's edges at order_edge_fraction of its peak above the neighboring valley floors. Uses local floors, so scattered light between orders does not widen or merge slitlets (EXPERT: steps gave 10-43 px slitlets that included background; order_peaks 19-27 px). |
 | `slitlet_autodetect_min_flux_pct` | `0.001` | When flux drops below this percent of max, force break between slitlets |
 | `slitlet_autodetect_min_trough_depth` | `0.3` | Minimum depth of the trough between two adjacent slitlets, as a fraction of the fainter slitlet's height above background, to split them when the flux between them does not drop all the way to background.  Lower (e.g. 0.1) for closely packed slitlets with very shallow boundaries; too low risks splitting slitlets at dust or bad-row dips. |
 | `slitlet_autodetect_min_width` | `10` | Minimum width of a slitlet for auto-detection |
@@ -411,6 +420,7 @@ Set in the `<parameters>` section of the XML file with `<param name="..." value=
 | `slitlet_validity_min_arc_corr` | `0.9` | When a master arclamp is used (slitlet_autodetect_source = arclamp or both), also flag a slitlet as invalid if the mean correlation between its adjacent arclamp rows is below this. 0 = disable. |
 | `spline_smoothing` | `-1` | For fit_function=spline only: smoothing factor (scipy UnivariateSpline's s). -1 (default) = let scipy pick its own default smoothing.  Larger values smooth more (fewer, gentler wiggles); 0 = interpolate every point exactly (no smoothing at all). |
 | `subtract_background_level` | `no` | Subtract a running boxcar min from the 1-d cut	before attempting to find slitlets |
+| `trace_order_centers` | `no` | Set to yes for echelle or fiber orders: instead of tracing each slitlet's two edges, trace the center (peak of the smoothed cut) of each order every order_trace_step pixels, fit it with fit_order (with clipping), and set the edges at a constant offset from it, measured as the order's median order_edge_fraction half-widths.  An order with too few trace points takes the median shape of its neighbors.  Takes precedence over trace_slitlets_individually. Best with slitlet_autodetect_method = order_peaks. |
 | `trace_peak_local_max` | `no` | Set to yes for MEGARA or other fiber data np.where the curvature changes between fibers |
 | `trace_slitlets_individually` | `yes` | Set to yes for echelle spectra np.where the curvature changes between slitlets. |
 | `write_calib_output` | `no` |  |

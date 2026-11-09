@@ -124,6 +124,39 @@ Ones listed in a region file are kept, but a `WARNING` is logged.
 | `max_residual_error` | `2.0` | Reject a fit whose residual scatter is bigger than this |
 | `order_shape_fallback` | `straight` | What an edge gets when its trace fails (too few points, low coverage, `max_residual_error`): `straight` = a straight line. `neighbors` = the median shape of its nearest traced edges (2 on each side); an edge whose shape differs from that median by more than `order_shape_max_deviation` (also an edge that passed the other checks but wandered onto the next order) is replaced the same way. Use `neighbors` for echelle and fiber orders, whose curvature changes smoothly from order to order (EXPERT): a straight edge on a strongly curved order makes a slitlet that cuts across its neighbors. |
 | `order_shape_max_deviation` | `3.0` | `order_shape_fallback = neighbors`: largest difference in pixels (95th percentile along the dispersion) between an edge and its neighbors' median shape |
+| `slitlet_autodetect_method` | `steps` | How slitlets are found in the autodetect cut. `steps` = flux steps against one background level for the whole cut. `order_peaks` = for echelle or fiber orders: a median of `order_peak_nrows` rows smoothed by `order_peak_smoothing`, so each order is one peak; peaks found by prominence (`order_peak_min_sigma` × the cut's pixel noise, `order_peak_min_separation` apart); each order's edges where the smoothed cut falls to `order_edge_fraction` of its peak above the valley floor on that side. |
+| `trace_order_centers` | `no` | `yes` = trace each order's center instead of its two edges (see below). Takes precedence over `trace_slitlets_individually`. Use with `slitlet_autodetect_method = order_peaks`. |
+| `order_peak_nrows` | `21` | Rows medianed into each cut (`order_peaks`, `trace_order_centers`) |
+| `order_peak_smoothing` | `3.0` | Gaussian sigma in pixels that blends an order's fibers into one peak; about 0.6 × fiber pitch × (fibers per order − 1) |
+| `order_peak_min_sigma` | `4.0` | Minimum peak prominence, in units of the unsmoothed cut's pixel noise |
+| `order_peak_min_separation` | `12` | Minimum distance in pixels between order peaks |
+| `order_edge_fraction` | `0.1` | Edge level as a fraction of the peak above the local valley floor; 0.1 keeps essentially all the flux, 0.5 is half maximum |
+| `order_trace_step` | `8` | `trace_order_centers`: pixels between trace points along the dispersion |
+| `order_trace_window` | `6` | `trace_order_centers`: half-width of the window searched around the predicted center |
+| `order_trace_min_sigma` | `2.3` | `trace_order_centers`: minimum peak height above its local floor, in units of the unsmoothed cut's pixel noise (smoothing lowers the noise ~3×, so 2.3 is about a 7σ detection) |
+
+**Tracing echelle and fiber orders by their centers** (`trace_order_centers = yes`, v2.5.8). For orders made of several blended fibers, or any
+order whose edges are soft, the center is far better defined than the edges. Each order is followed from its autodetected (or region-file)
+center along the dispersion direction every `order_trace_step` pixels. At each step the cut is smoothed so the order is one peak, the peak is
+found within `order_trace_window` of the position predicted from the last few points, and refined with a parabola. The points are fitted with
+`fit_order` and 3σ clipping. The edges sit at a constant offset from the center: the order's median `order_edge_fraction` half-widths along
+its length. An order with too few points takes the median shape of its 2 + 2 nearest traced neighbors; neighboring orders never overlap.
+The QA image marks the accepted points, and `stats_<flat>.txt` lists every point with its peak height and noise.
+
+Why it was added: on EXPERT, scattered light between orders sits above the single background level of the default autodetect, so neighboring
+orders joined into one run and were split in the wrong place (slitlets 10-43 px wide around 18-27 px orders, with up to 11 px of empty background on
+a side); the edge tracer then started in empty background. A standalone comparison on the 14 s flat (125 rows, 9,177 order crossings) gave
+edge errors (95th percentile) of 5.7 px for the default and 2.3 px for the center trace, 0.07 px center scatter, and widths changing smoothly from
+27 px (blue) to 18 px (red). Frank's per-order tracer reached 94% of the orders with a fixed 12 px aperture, and could not trace the 4 fibers
+separately (5 px pitch). The MEGARA peak-local-max rule never saw one peak per order on any row. In the pipeline: 78 of 78 orders traced
+(`order_peak_min_sigma = 3` reaches the faintest end orders), 75 excellent and 3 good, GPU and CPU byte-identical.
+
+**Choosing `order_edge_fraction` for a plain sum.** The normalized flat keeps the fibers' cross-order profile, so an order's wings have flat
+values near 0.1 and flat division multiplies their noise ~10×. With `extract_method = full` (an unweighted sum) wide apertures then hurt: on
+EXPERT, 10% edges (24 px) halved the S/N of the summed spectra compared with 40% edges (~16 px, about the FWHM). 40% gave 1.17× (solar) and
+1.31× (HD10476) the S/N of the v2.5.6 edge-traced apertures, up to 5× where those edges had drifted, and no order worse, for 2.5-11% less flux.
+The EXPERT template uses 0.4. Extracting the flat with the same aperture and dividing in 1-d, or optimal extraction, would keep the wings
+without the noise; neither is in superFATBOY yet.
 | `slitlet_trace_boxsize` | `21` | Width of the cut used for tracing in individual mode (MIRADAS: 51) |
 | `edge_extend_to_chip` | `no` | If one edge runs off the chip, extend the other rather than clipping it |
 | `write_plots` | `no` | Save QA plots as PNG |

@@ -8,6 +8,8 @@ from superFATBOY import gpu_imcombine, imcombine
 import numpy as np
 import math
 from scipy.optimize import leastsq
+import scipy.ndimage
+import scipy.signal
 from scipy.interpolate import UnivariateSpline
 from scipy.ndimage import uniform_filter1d, median_filter, map_coordinates
 from scipy.ndimage import shift as ndshift
@@ -100,9 +102,18 @@ class findSlitletProcess(fatboyProcess):
             slitw = np.array([boxsize]*len(sylo))
             return (sylo, syhi, slitx, slitw)
 
+        autodetect_method = self.getOption("slitlet_autodetect_method", fdu.getTag()).lower()
         if (normal):
             #if normalized, slitlets have already been found, easy to detect nonzero points
             slitlets = extractNonzeroRegions(cut1d, min_width)
+        elif (autodetect_method == "order_peaks"):
+            #Echelle/fiber orders: one peak per order in a smoothed median cut, edges at a fraction of each peak
+            nrows = int(self.getOption("order_peak_nrows", fdu.getTag()))
+            cut = self.orderProfile(self.dispersionFirst(fdu, flatData), x_auto, nrows)
+            slitlets = self.findOrderPeaks(fdu, cut)
+            if (slitlets is not None):
+                print("findSlitletProcess::autoDetectSlitlets> Found "+str(len(slitlets))+" order peaks at "+str(x_auto)+" (slitlet_autodetect_method = order_peaks).")
+                self._log.writeLog(__name__, "Found "+str(len(slitlets))+" order peaks at "+str(x_auto)+" (slitlet_autodetect_method = order_peaks).")
         else:
             #use extractSpectra to find step function locations
             #illumination_profile: flat field slitlets may cover most of the cut
@@ -452,7 +463,10 @@ class findSlitletProcess(fatboyProcess):
             fdu.disable()
             return False
 
-        if (self.getOption("trace_slitlets_individually", fdu.getTag()).lower() == "yes"):
+        if (self.getOption("trace_order_centers", fdu.getTag()).lower() == "yes"):
+            #call traceOrderCenters to trace the center of each echelle/fiber order, edges at a fraction of its peak
+            calibs = self.traceOrderCenters(fdu, calibs)
+        elif (self.getOption("trace_slitlets_individually", fdu.getTag()).lower() == "yes"):
             #call traceOrders function to trace out individual echelle orders
             calibs = self.traceOrders(fdu, calibs)
         else:
@@ -616,7 +630,10 @@ class findSlitletProcess(fatboyProcess):
                 print("findSlitletProcess::getCalibs> WARNING: slitlet_autodetect_source is "+self.getOption("slitlet_autodetect_source", fdu.getTag())+" but no master arclamp found for "+fdu.getFullId()+".  Auto-detection will use the flat only.")
                 self._log.writeLog(__name__, "slitlet_autodetect_source is "+self.getOption("slitlet_autodetect_source", fdu.getTag())+" but no master arclamp found for "+fdu.getFullId()+".  Auto-detection will use the flat only.", type=fatboyLog.WARNING)
 
-        if (self.getOption("trace_slitlets_individually", fdu.getTag()).lower() == "yes"):
+        if (self.getOption("trace_order_centers", fdu.getTag()).lower() == "yes"):
+            #call traceOrderCenters to trace the center of each echelle/fiber order, edges at a fraction of its peak
+            calibs = self.traceOrderCenters(fdu, calibs)
+        elif (self.getOption("trace_slitlets_individually", fdu.getTag()).lower() == "yes"):
             #call traceOrders function to trace out individual echelle orders
             calibs = self.traceOrders(fdu, calibs)
         elif (self.getOption("trace_peak_local_max", fdu.getTag()).lower() == "yes"):
@@ -683,6 +700,22 @@ class findSlitletProcess(fatboyProcess):
         self._optioninfo.setdefault('n_segments', 'Number of piecewise functions to fit.  Should be 2 for MIRADAS, 1 for most other cases.')
         self._options.setdefault('order_step_size', '5')
         self._optioninfo.setdefault('order_step_size', 'Step size in pixels for tracing out orders, default = 5.')
+        self._options.setdefault('order_peak_nrows', '21')
+        self._optioninfo.setdefault('order_peak_nrows', 'slitlet_autodetect_method = order_peaks and trace_order_centers: number of rows along the\ndispersion direction medianed into each cross-dispersion cut.')
+        self._options.setdefault('order_peak_smoothing', '3.0')
+        self._optioninfo.setdefault('order_peak_smoothing', 'slitlet_autodetect_method = order_peaks and trace_order_centers: sigma in pixels of the\nGaussian that smooths each cut across the dispersion direction, so that an order\'s\nfibers (or a slit\'s structure) blend into one peak.  About 0.6 x the fiber pitch x\n(fibers per order - 1); 3 for EXPERT (4 fibers, 5 px pitch).')
+        self._options.setdefault('order_peak_min_sigma', '4.0')
+        self._optioninfo.setdefault('order_peak_min_sigma', 'slitlet_autodetect_method = order_peaks: minimum prominence of an order peak in the\nsmoothed cut, in units of the per-pixel noise of the unsmoothed cut.')
+        self._options.setdefault('order_peak_min_separation', '12')
+        self._optioninfo.setdefault('order_peak_min_separation', 'slitlet_autodetect_method = order_peaks: minimum distance in pixels between order peaks.')
+        self._options.setdefault('order_edge_fraction', '0.1')
+        self._optioninfo.setdefault('order_edge_fraction', 'slitlet_autodetect_method = order_peaks and trace_order_centers: an order\'s edges are\nwhere the smoothed cut falls to this fraction of its peak height above the floor of the\nvalley next to it.  0.1 keeps essentially all of the flux; 0.5 = half maximum.')
+        self._options.setdefault('order_trace_step', '8')
+        self._optioninfo.setdefault('order_trace_step', 'trace_order_centers: step in pixels along the dispersion direction between trace points.')
+        self._options.setdefault('order_trace_window', '6')
+        self._optioninfo.setdefault('order_trace_window', 'trace_order_centers: half-width in pixels of the window around the predicted order\ncenter searched for the peak at each step.')
+        self._options.setdefault('order_trace_min_sigma', '2.3')
+        self._optioninfo.setdefault('order_trace_min_sigma', 'trace_order_centers: minimum height of the order peak above its local floor, in units of\nthe per-pixel noise of the unsmoothed cut, to accept a trace point.  Smoothing lowers the\nnoise by ~3x, so 2.3 is about a 7 sigma detection.')
 
         self._options.setdefault('padding','0')
         self._optioninfo.setdefault('padding', 'Number of pixels to pad slitlets by on each side, into the empty\nrows between slitlets.  A gap narrower than 2*padding is split between\nits two neighbors so slitlets never overlap.  Applies to all tracing\nmethods.  Default=0')
@@ -696,6 +729,8 @@ class findSlitletProcess(fatboyProcess):
         self._optioninfo.setdefault('slitlet_autodetect_nslits', 'Set this to the number of slitlets if auto-detecting them\nas a check that it found the correct number\nof slitlets (0 = no check)')
         self._options.setdefault('slitlet_autodetect_boxsize', '5')
         self._optioninfo.setdefault('slitlet_autodetect_boxsize', 'Boxsize for auto-detecting slitlets')
+        self._options.setdefault('slitlet_autodetect_method', 'steps')
+        self._optioninfo.setdefault('slitlet_autodetect_method', 'How slitlets are found in the 1-d cut of the master flat at slitlet_autodetect_x when\nthere is no region file:\nsteps (default) = flux steps against one background level for the whole cut (extractSpectra).\norder_peaks = for echelle or fiber orders: median order_peak_nrows rows, smooth by\norder_peak_smoothing so each order is one peak, find peaks by prominence, and put each\norder\'s edges at order_edge_fraction of its peak above the neighboring valley floors.\nUses local floors, so scattered light between orders does not widen or merge slitlets\n(EXPERT: steps gave 10-43 px slitlets that included background; order_peaks 19-27 px).')
         self._options.setdefault('slitlet_autodetect_min_flux_pct', '0.001')
         self._optioninfo.setdefault('slitlet_autodetect_min_flux_pct', 'When flux drops below this percent of max, force break between slitlets')
         self._options.setdefault('slitlet_autodetect_min_trough_depth', '0.3')
@@ -728,6 +763,8 @@ class findSlitletProcess(fatboyProcess):
         self._optioninfo.setdefault('subtract_background_level', 'Subtract a running boxcar min from the 1-d cut\tbefore attempting to find slitlets')
         self._options.setdefault('trace_peak_local_max', 'no')
         self._optioninfo.setdefault('trace_peak_local_max', 'Set to yes for MEGARA or other fiber data np.where the curvature changes between fibers')
+        self._options.setdefault('trace_order_centers', 'no')
+        self._optioninfo.setdefault('trace_order_centers', 'Set to yes for echelle or fiber orders: instead of tracing each slitlet\'s two edges, trace\nthe center (peak of the smoothed cut) of each order every order_trace_step pixels, fit it\nwith fit_order (with clipping), and set the edges at a constant offset from it, measured\nas the order\'s median order_edge_fraction half-widths.  An order with too few trace points\ntakes the median shape of its neighbors.  Takes precedence over trace_slitlets_individually.\nBest with slitlet_autodetect_method = order_peaks.')
         self._options.setdefault('trace_slitlets_individually', 'yes')
         self._optioninfo.setdefault('trace_slitlets_individually', 'Set to yes for echelle spectra np.where the curvature changes between slitlets.')
         self._options.setdefault('write_plots', 'no')
@@ -1154,6 +1191,366 @@ class findSlitletProcess(fatboyProcess):
         print("findSlitletProcess::replaceEdgesFromNeighbors> "+str(nrep)+" of "+str(len(edges))+" edges for "+fdu.getFullId()+" given their neighbors' shape ("+str(int((~traced).sum()))+" not traced, "+str(int(flagged.sum()))+" inconsistent).")
         self._log.writeLog(__name__, str(nrep)+" of "+str(len(edges))+" edges for "+fdu.getFullId()+" given their neighbors' shape ("+str(int((~traced).sum()))+" not traced, "+str(int(flagged.sum()))+" inconsistent).")
     #end replaceEdgesFromNeighbors
+
+    #The master flat as [dispersion, cross-dispersion] (a view, no copy)
+    def dispersionFirst(self, fdu, flatData):
+        if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
+            return flatData.T
+        return flatData
+    #end dispersionFirst
+
+    #Cross-dispersion cut at dispersion position d: median of nrows rows (img is [dispersion, cross-dispersion])
+    def orderProfile(self, img, d, nrows):
+        d0 = max(int(d)-nrows//2, 0)
+        d1 = min(int(d)+nrows//2+1, img.shape[0])
+        return np.median(np.asarray(img[d0:d1,:], dtype=np.float64), axis=0)
+    #end orderProfile
+
+    #Per-pixel noise of a cut from its first differences (robust to the orders themselves)
+    def cutNoise(self, cut):
+        return 1.4826*np.median(np.abs(np.diff(cut)))/math.sqrt(2)
+    #end cutNoise
+
+    #Edges of the order peaking at index p of the smoothed cut sm, at frac of its height above the valley floor on each
+    #side.  a, b = indices of the neighboring peaks (or search limits).  Returns (lo, hi), the last points above the level.
+    def orderEdgesAt(self, sm, p, a, b, frac):
+        a = max(int(a), 0)
+        b = min(int(b), len(sm)-1)
+        floorLo = sm[a:p+1].min()
+        floorHi = sm[p:b+1].min()
+        xl = p
+        while (xl > a and sm[xl] > floorLo+frac*(sm[p]-floorLo)):
+            xl -= 1
+        xr = p
+        while (xr < b and sm[xr] > floorHi+frac*(sm[p]-floorHi)):
+            xr += 1
+        return (xl+1, xr-1)
+    #end orderEdgesAt
+
+    #slitlet_autodetect_method = order_peaks: one peak per order in the smoothed cut, edges at order_edge_fraction.
+    #Returns an (n, 2) array of [lo, hi] or None.
+    def findOrderPeaks(self, fdu, cut):
+        smooth = float(self.getOption("order_peak_smoothing", fdu.getTag()))
+        minSigma = float(self.getOption("order_peak_min_sigma", fdu.getTag()))
+        minSep = int(self.getOption("order_peak_min_separation", fdu.getTag()))
+        frac = float(self.getOption("order_edge_fraction", fdu.getTag()))
+        sm = scipy.ndimage.gaussian_filter1d(cut, smooth)
+        noise = self.cutNoise(cut)
+        (pk, props) = scipy.signal.find_peaks(sm, distance=max(minSep, 1), prominence=max(minSigma*noise, 1.e-6))
+        if (len(pk) == 0):
+            return None
+        slitlets = []
+        for j in range(len(pk)):
+            a = pk[j-1] if (j > 0) else pk[j]-3*minSep
+            b = pk[j+1] if (j < len(pk)-1) else pk[j]+3*minSep
+            slitlets.append(self.orderEdgesAt(sm, pk[j], a, b, frac))
+        return np.array(slitlets, dtype=np.int32)
+    #end findOrderPeaks
+
+    #trace_order_centers = yes: trace the center of each order (peak of the smoothed cut) along the dispersion direction,
+    #fit it, and put the edges at the order's median order_edge_fraction half-widths.  The slitlets come from a region file
+    #or the autodetect (best with slitlet_autodetect_method = order_peaks), and their centers seed the traces.
+    def traceOrderCenters(self, fdu, calibs):
+        ###*** As in traceOrders: X = dispersion direction and Y = cross-dispersion direction ***###
+        masterFlat = calibs['masterFlat']
+        order = int(self.getOption("fit_order", fdu.getTag()))
+        nrows = int(self.getOption("order_peak_nrows", fdu.getTag()))
+        smooth = float(self.getOption("order_peak_smoothing", fdu.getTag()))
+        frac = float(self.getOption("order_edge_fraction", fdu.getTag()))
+        step = int(self.getOption("order_trace_step", fdu.getTag()))
+        win = int(self.getOption("order_trace_window", fdu.getTag()))
+        minSigma = float(self.getOption("order_trace_min_sigma", fdu.getTag()))
+        minCovFrac = float(self.getOption("min_coverage_fraction", fdu.getTag()))
+        maxResidualError = float(self.getOption("max_residual_error", fdu.getTag()))
+        nslits_ref = int(self.getOption("slitlet_autodetect_nslits", fdu.getTag()))
+        if (fdu.hasProperty("region_file")):
+            regFile = fdu.getProperty("region_file")
+        else:
+            regFile = self.getCalib("region_file", fdu.getTag())
+        horizontal = (fdu.dispersion == fdu.DISPERSION_HORIZONTAL)
+
+        #Slitlets (orders) to trace: region file or auto-detect
+        if (regFile is None or not os.access(regFile, os.F_OK)):
+            print("findSlitletProcess::traceOrderCenters> No region file given.  Attempting to auto-detect slitlets...")
+            self._log.writeLog(__name__, "No region file given.  Attempting to auto-detect slitlets...")
+            isNormalized = (masterFlat.hasProperty("normalized") or masterFlat.hasHeaderValue('NORMAL01'))
+            lampData = None
+            if ('masterLamp' in calibs):
+                lampData = calibs['masterLamp'].getData(force_cpu=True)
+            (sylo, syhi, slitx, slitw) = self.autoDetectSlitlets(fdu, masterFlat.getData(force_cpu=True).copy(), normal=isNormalized, lampData=lampData)
+            print("findSlitletProcess::traceOrderCenters> Found "+str(len(sylo))+" slitlets: "+str(list(zip(sylo, syhi))))
+            self._log.writeLog(__name__, "Found "+str(len(sylo))+" slitlets: "+str(list(zip(sylo, syhi))))
+            if ((nslits_ref > 0 and len(sylo) != nslits_ref) or len(sylo) == 0):
+                print("findSlitletProcess::traceOrderCenters> ERROR: Could not find region file associated with "+fdu.getFullId()+" and auto-detect found incorrect number of slitlets! Discarding Image!")
+                self._log.writeLog(__name__, "Could not find region file associated with "+fdu.getFullId()+" and auto-detect found incorrect number of slitlets!  Discarding Image!", type=fatboyLog.ERROR)
+                fdu.disable()
+                return calibs
+        else:
+            if (regFile.endswith(".reg")):
+                (sylo, syhi, slitx, slitw) = readRegionFile(regFile, horizontal = horizontal, log=self._log)
+            elif (regFile.endswith(".txt")):
+                (sylo, syhi, slitx, slitw) = readRegionFileText(regFile, horizontal = horizontal, log=self._log)
+            elif (regFile.endswith(".xml")):
+                (sylo, syhi, slitx, slitw) = readRegionFileXML(regFile, horizontal = horizontal, log=self._log)
+            else:
+                print("findSlitletProcess::traceOrderCenters> ERROR: Invalid extension for region file "+regFile+"! Discarding Image "+fdu.getFullId()+"!")
+                self._log.writeLog(__name__, "Invalid extension for region file "+regFile+"! Discarding Image "+fdu.getFullId()+"!", type=fatboyLog.ERROR)
+                fdu.disable()
+                return calibs
+        nslits = len(sylo)
+        self.reportLine(fdu, str(nslits)+" slitlet(s) traced"+(" (expected "+str(nslits_ref)+")" if nslits_ref > 0 else ""), status="ok" if (nslits_ref <= 0 or nslits == nslits_ref) else "warn")
+        if (nslits == 0):
+            print("findSlitletProcess::traceOrderCenters> ERROR: No slitlets for "+fdu.getFullId()+"! Discarding Image!")
+            self._log.writeLog(__name__, "No slitlets for "+fdu.getFullId()+"!  Discarding Image!", type=fatboyLog.ERROR)
+            fdu.disable()
+            return calibs
+
+        #Re-use a slitmask from a previous run
+        outdir = str(self._fdb.getParam("outputdir", fdu.getTag()))
+        mfsuffix = masterFlat.getFullId()
+        if (not os.access(outdir+"/findSlitlets/slitmask_"+mfsuffix, os.F_OK) and os.access(outdir+"/findSlitlets/slitmask_"+masterFlat._id+".fits", os.F_OK)):
+            mfsuffix = masterFlat._id+".fits"
+        slitfile = outdir+"/findSlitlets/slitmask_"+mfsuffix
+        slitlofile = outdir+"/findSlitlets/slitlo_"+mfsuffix
+        slithifile = outdir+"/findSlitlets/slithi_"+mfsuffix
+        if (self._fdb.getParam('overwrite_files', fdu.getTag()).lower() == "no"):
+            if (os.access(slitfile, os.F_OK) and os.access(slitlofile, os.F_OK) and os.access(slithifile, os.F_OK)):
+                print("findSlitletProcess::traceOrderCenters> Slitmask "+slitfile+" already exists!  Re-using...")
+                self._log.writeLog(__name__, "Slitmask "+slitfile+" already exists!  Re-using...")
+                for (name, fname) in [("slitmask", slitfile), ("slitlo", slitlofile), ("slithi", slithifile)]:
+                    calib = fatboySpecCalib(self._pname, name, masterFlat, filename=fname, tagname=name+"_"+masterFlat._id, log=self._log)
+                    calib.setProperty("specmode", fdu.getProperty("specmode"))
+                    calib.setProperty("dispersion", fdu.getProperty("dispersion"))
+                    calibs[name] = calib
+                calibs['slitmask'].setProperty("regions", (sylo, syhi, slitx, slitw))
+                calibs['slitmask'].setProperty("nslits", nslits)
+                return calibs
+
+        flatData = masterFlat.getData(force_cpu=True).copy()
+        img = self.dispersionFirst(fdu, flatData)
+        ndisp = img.shape[0]
+        ncross = img.shape[1]
+        qaData = flatData.copy()
+        qaImg = self.dispersionFirst(fdu, qaData)
+
+        #Smoothed cuts and their noise, shared by every order
+        cuts = dict()
+        def smoothedCut(d):
+            if (d not in cuts):
+                cut = self.orderProfile(img, d, nrows)
+                cuts[d] = (scipy.ndimage.gaussian_filter1d(cut, smooth), self.cutNoise(cut))
+            return cuts[d]
+
+        if (not os.access(outdir+"/findSlitlets", os.F_OK)):
+            os.mkdir(outdir+"/findSlitlets",0o755)
+        statsfile = outdir+"/findSlitlets/stats_"+masterFlat._id+".txt"
+        f = open(statsfile,'w')
+        f.write("#slit dispersion_pos center accepted(1/0) peak_height noise\n")
+        dall = np.arange(ndisp, dtype=np.float64)
+        dmid = 0.5*(ndisp-1)
+        #Fit in a scaled variable for a well-conditioned polynomial
+        u = (dall-dmid)/dmid
+        centers = []   #fitted center along the dispersion direction, or None if the order could not be traced
+        ranges = []    #(first, last) dispersion position traced
+        stats = []     #(coverage %, residual sigma)
+        hlo = nrows//2
+        hhi = ndisp-nrows//2-1
+        for slitidx in range(nslits):
+            d0 = int(slitx[slitidx])
+            c0 = 0.5*(float(sylo[slitidx])+float(syhi[slitidx]))
+            pts = []
+            nattempt = 0
+            for direction in (1, -1):
+                hd = []
+                hc = []
+                d = d0 if (direction == 1) else d0-step
+                c = c0
+                miss = 0
+                while (hlo <= d <= hhi):
+                    if (len(hd) >= 3):
+                        #Predict from the slope of the last few points
+                        a = np.polyfit(hd[-6:], hc[-6:], 1)
+                        cpred = np.polyval(a, d)
+                    elif (direction == -1 and len(pts) >= 3):
+                        a = np.polyfit([p[0] for p in pts[:6]], [p[1] for p in pts[:6]], 1)
+                        cpred = np.polyval(a, d)
+                    else:
+                        cpred = c
+                    i0 = int(round(cpred))
+                    if (i0-win-12 < 0 or i0+win+12 >= ncross):
+                        break
+                    nattempt += 1
+                    (sm, noise) = smoothedCut(d)
+                    seg = sm[i0-win:i0+win+1]
+                    k = int(np.argmax(seg))
+                    base = min(sm[i0-win-12:i0+1].min(), sm[i0:i0+win+13].min())
+                    amp = seg[k]-base
+                    accepted = (0 < k < 2*win and amp > minSigma*noise)
+                    if (accepted):
+                        #Parabola through the peak and its neighbors
+                        den = seg[k-1]-2*seg[k]+seg[k+1]
+                        off = 0.5*(seg[k-1]-seg[k+1])/den if (den != 0) else 0.
+                        c = i0-win+k+off
+                        hd.append(d)
+                        hc.append(c)
+                        miss = 0
+                    else:
+                        miss += 1
+                    f.write(str(slitidx+1)+"\t"+str(d)+"\t"+formatNum(c if accepted else cpred)+"\t"+str(int(accepted))+"\t"+formatNum(amp)+"\t"+formatNum(noise)+"\n")
+                    if (miss > 6):
+                        break
+                    d += direction*step
+                if (direction == 1):
+                    pts = list(zip(hd, hc))
+                else:
+                    pts = list(zip(hd, hc))+pts
+            if (len(pts) < max(20, 3*(order+1))):
+                print("findSlitletProcess::traceOrderCenters> WARNING: Slit "+str(slitidx+1)+": only "+str(len(pts))+" trace points; it will take its neighbors' shape.")
+                self._log.writeLog(__name__, "Slit "+str(slitidx+1)+": only "+str(len(pts))+" trace points; it will take its neighbors' shape.", type=fatboyLog.WARNING)
+                centers.append(None)
+                ranges.append(None)
+                stats.append((100.*len(pts)/max(nattempt, 1), None))
+                continue
+            pd = np.array([p[0] for p in pts], dtype=np.float64)
+            pc = np.array([p[1] for p in pts], dtype=np.float64)
+            pu = (pd-dmid)/dmid
+            good = np.ones(len(pd), dtype=bool)
+            for it in range(5):
+                coeffs = np.polyfit(pu[good], pc[good], order)
+                resid = pc-np.polyval(coeffs, pu)
+                sig = 1.4826*np.median(np.abs(resid[good]))
+                newgood = np.abs(resid) < max(3*sig, 0.3)
+                if ((newgood == good).all() or newgood.sum() < order+3):
+                    break
+                good = newgood
+            rms = float(np.std(resid[good]))
+            centers.append(np.polyval(coeffs, u))
+            ranges.append((int(pd.min()), int(pd.max())))
+            stats.append((100.*good.sum()/max(nattempt, 1), rms))
+            #Mark the accepted trace points on the QA image
+            for (dd, cc) in zip(pd[good].astype(np.int32), (pc[good]+.5).astype(np.int32)):
+                qaImg[dd, max(cc-1, 0):cc+2] = -50000
+        f.close()
+
+        #Orders that could not be traced take the median shape of their 2+2 nearest traced neighbors through their seed
+        traced = [j for j in range(nslits) if centers[j] is not None]
+        if (len(traced) == 0):
+            print("findSlitletProcess::traceOrderCenters> ERROR: Could not trace any orders for "+fdu.getFullId()+"! Discarding Image!")
+            self._log.writeLog(__name__, "Could not trace any orders for "+fdu.getFullId()+"!  Discarding Image!", type=fatboyLog.ERROR)
+            fdu.disable()
+            return calibs
+        n_fallback = 0
+        for j in range(nslits):
+            if (centers[j] is not None):
+                continue
+            below = [n for n in traced if n < j][-2:]
+            above = [n for n in traced if n > j][:2]
+            nbrs = below+above
+            d0 = int(slitx[j])
+            shape = np.median(np.array([centers[n]-centers[n][d0] for n in nbrs]), axis=0)
+            centers[j] = shape+0.5*(float(sylo[j])+float(syhi[j]))
+            n_fallback += 1
+
+        #Edge offsets: each order's median order_edge_fraction half-widths along its traced range
+        offsets = []
+        for j in range(nslits):
+            dl = []
+            dh = []
+            (r0, r1) = ranges[j] if (ranges[j] is not None) else (hlo, hhi)
+            for d in range(max(r0, hlo), min(r1, hhi)+1, 128):
+                (sm, noise) = smoothedCut(d)
+                p = int(round(centers[j][d]))
+                if (p < 1 or p > ncross-2):
+                    continue
+                a = centers[j-1][d] if (j > 0) else p-3*win-12
+                b = centers[j+1][d] if (j < nslits-1) else p+3*win+12
+                if (a > p):
+                    a = p-3*win-12
+                if (b < p):
+                    b = p+3*win+12
+                (xl, xr) = self.orderEdgesAt(sm, p, a, b, frac)
+                dl.append(centers[j][d]-xl)
+                dh.append(xr-centers[j][d])
+            if (len(dl) > 0):
+                offsets.append((float(np.median(dl)), float(np.median(dh))))
+            else:
+                offsets.append((0.5*(float(syhi[j])-float(sylo[j])), 0.5*(float(syhi[j])-float(sylo[j]))))
+
+        yloMask = np.zeros((nslits, ndisp))
+        yhiMask = np.zeros((nslits, ndisp))
+        for j in range(nslits):
+            yloMask[j,:] = centers[j]-offsets[j][0]
+            yhiMask[j,:] = centers[j]+offsets[j][1]
+        #Neighboring orders never overlap: split any overlap at its midpoint
+        for j in range(nslits-1):
+            over = yhiMask[j,:] >= yloMask[j+1,:]
+            if (over.any()):
+                mid = 0.5*(yhiMask[j,over]+yloMask[j+1,over])
+                yhiMask[j,over] = np.floor(mid)
+                yloMask[j+1,over] = np.floor(mid)+1
+        yloMask = np.clip(yloMask, -1, ncross)
+        yhiMask = np.clip(yhiMask, -1, ncross)
+
+        #QA for the run summary, one line per order
+        for j in range(nslits):
+            (cov, rms) = stats[j]
+            if (rms is None):
+                self.reportSlitTraceQA(fdu, j, [], [], True, minCovFrac, maxResidualError)
+            else:
+                self.reportSlitTraceQA(fdu, j, [cov], [rms], False, minCovFrac, maxResidualError)
+        rmsList = [s[1] for s in stats if s[1] is not None]
+        print("findSlitletProcess::traceOrderCenters> Traced "+str(len(traced))+" of "+str(nslits)+" order centers for "+fdu.getFullId()+": median residual "+formatNum(np.median(rmsList))+" px, widths "+formatNum(min([a+b for (a, b) in offsets]))+" - "+formatNum(max([a+b for (a, b) in offsets]))+" px; "+str(n_fallback)+" took their neighbors' shape.")
+        self._log.writeLog(__name__, "Traced "+str(len(traced))+" of "+str(nslits)+" order centers for "+fdu.getFullId()+": median residual "+formatNum(np.median(rmsList))+" px, widths "+formatNum(min([a+b for (a, b) in offsets]))+" - "+formatNum(max([a+b for (a, b) in offsets]))+" px; "+str(n_fallback)+" took their neighbors' shape.")
+
+        if (self._fdb.getGPUMode()):
+            slitmask = createSlitmask(flatData.shape, yhiMask, yloMask, nslits, horizontal = horizontal)
+        else:
+            slitmask = self.slitmaskFromEdges(flatData.shape, yloMask, yhiMask, horizontal)
+        (slitmask, yloMask, yhiMask) = self.applySlitletPadding(fdu, slitmask, yloMask, yhiMask, ncross)
+        if (slitmask.max() < 256):
+            slitmask = slitmask.astype(np.uint8)
+
+        #Regions at slitx, from the traced edges
+        for j in range(nslits):
+            d0 = int(slitx[j])
+            sylo[j] = int(yloMask[j,d0])
+            syhi[j] = int(yhiMask[j,d0])
+        slitmask = fatboySpecCalib(self._pname, "slitmask", masterFlat, data=slitmask, tagname="slitmask_"+masterFlat._id, log=self._log)
+        slitmask.setProperty("specmode", fdu.getProperty("specmode"))
+        slitmask.setProperty("dispersion", fdu.getProperty("dispersion"))
+        slitmask.setProperty("regions", (sylo, syhi, slitx, slitw))
+        slitmask.setProperty("nslits", nslits)
+        calibs['slitmask'] = slitmask
+        slitlo = fatboySpecCalib(self._pname, "slitlo", masterFlat, data=yloMask, tagname="slitlo_"+masterFlat._id, log=self._log)
+        slitlo.setProperty("specmode", fdu.getProperty("specmode"))
+        slitlo.setProperty("dispersion", fdu.getProperty("dispersion"))
+        calibs['slitlo'] = slitlo
+        slithi = fatboySpecCalib(self._pname, "slithi", masterFlat, data=yhiMask, tagname="slithi_"+masterFlat._id, log=self._log)
+        slithi.setProperty("specmode", fdu.getProperty("specmode"))
+        slithi.setProperty("dispersion", fdu.getProperty("dispersion"))
+        calibs['slithi'] = slithi
+
+        if (self.getOption("write_calib_output", fdu.getTag()).lower() == "yes"):
+            slitfile = outdir+"/findSlitlets/"+slitmask.getFullId()
+            slitlofile = outdir+"/findSlitlets/"+slitlo.getFullId()
+            slithifile = outdir+"/findSlitlets/"+slithi.getFullId()
+            qafile = outdir+"/findSlitlets/qa_"+slitmask.getFullId()
+            if (self._fdb.getParam('overwrite_files', fdu.getTag()).lower() == "yes"):
+                for filename in [slitfile, slitlofile, slithifile, qafile]:
+                    if (os.access(filename, os.F_OK)):
+                        os.unlink(filename)
+            if (not os.access(slitfile, os.F_OK)):
+                slitmask.writeTo(slitfile)
+            if (not os.access(slitlofile, os.F_OK)):
+                slitlo.writeTo(slitlofile)
+            if (not os.access(slithifile, os.F_OK)):
+                slithi.writeTo(slithifile)
+            if (not os.access(qafile, os.F_OK)):
+                masterFlat.tagDataAs("slitqa", qaData)
+                masterFlat.writeTo(qafile, tag="slitqa")
+                masterFlat.removeProperty("slitqa")
+        return calibs
+    #end traceOrderCenters
 
     def traceOrders(self, fdu, calibs):
         ###*** For purposes of traceOrders algorithm, X = dispersion direction and Y = cross-dispersion direction ***###

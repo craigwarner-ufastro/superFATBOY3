@@ -10,11 +10,13 @@
          <timestamp> windows (prefix "EXPERT3.", format %Y-%m-%dT%H:%M:%S) and set every node's type: OBSTYPE is always SCIENCE; the frame kind is in
          EXPTYPE (BIAS, TUNG = tungsten flat, THAR / THAR_REF = arcs, STAR, SKY = twilight sky, TIO = tungsten through the iodine cell).
        * grism_keyword = SPECMASK, not SPECMODE: superFATBOY writes its own spectral mode into a SPECMODE keyword, which breaks calibration matching.
-       * Dispersion along y, wavelength DECREASING with y; ~93 orders (echelle orders ~160 to ~68, ~3830-9000 A) stacked in x, 70 px apart in the
-         blue to 25 px in the red, each holding 4 fibers (~5 px pitch, blended, ~22 px in all) that all see the same light, so each order is one slitlet.
-       * findSlitlets: slitlet_validity_max_flat_roughness = 0 (the 4-fiber profile is not a smooth slit) and order_shape_fallback = neighbors
-         (orders curve ~220 px; a straight fallback edge makes a slitlet that cuts across its neighbors).  The 14 s tungsten finds 78 orders
-         (m 146-69); the bluest ~14 are too faint in it (the 280 s flats light them but saturate orders ~51-73).
+       * Dispersion along y, wavelength DECREASING with y; 94 full orders on the chip (echelle orders ~161 to 68, ~3800-8900 A, plus partial
+         orders at the edges) stacked in x, 70 px apart in the blue to 25 px in the red, each holding 4 fibers (~5 px pitch, blended, 18-27 px in
+         all) that all see the same light, so each order is one slitlet.
+       * findSlitlets: slitlet_autodetect_method = order_peaks + trace_order_centers (one smoothed peak per order, edges at 10% of the peak above
+         the local valley floor; scattered light between orders made the default autodetect's slitlets uneven), and
+         slitlet_validity_max_flat_roughness = 0 (the 4-fiber profile is not a smooth slit).  The 14 s tungsten finds 76-78 orders (m 146-69);
+         the 15 bluest orders are too faint in it (the 280 s flats reach 6 of them but saturate orders ~51-73; the solar spectrum shows all).
        * rectify: whole_chip, continua traced on a bias-subtracted tungsten frame (the stars are faint), no sky/arc-line rectification (lines tilt
          0.1-0.15 px across an order).  THAR_REF lights all orders; THAR has no lines in the ~20 reddest.
        * No sky subtraction (no sky fiber).  extract_method = full sums all 4 fibers of each order. -->
@@ -71,9 +73,16 @@
     <option name="slitlet_autodetect_x" value="2048"/>
     <!-- the 4-fiber profile across an order is not smooth, so the slit validity (flat roughness) check does not apply -->
     <option name="slitlet_validity_max_flat_roughness" value="0"/>
-    <option name="trace_slitlets_individually" value="yes"/>
-    <!-- orders curve ~220 px: an edge that fails or wanders onto the next order takes its neighbors' shape -->
-    <option name="order_shape_fallback" value="neighbors"/>
+    <!-- one peak per order in a smoothed cut, edges at 10% of each peak above its own valley floors
+         (the default "steps" method uses one background level, and scattered light between orders widened slitlets to 43 px) -->
+    <option name="slitlet_autodetect_method" value="order_peaks"/>
+    <!-- the faintest end orders (x ~1045 and ~4040 at y = 2048) are ~3 sigma peaks; no spurious peaks at 3 (or 2.5) sigma -->
+    <option name="order_peak_min_sigma" value="3"/>
+    <!-- trace each order's center and set its edges at a constant offset: even 18-27 px orders, 0.07 px center scatter -->
+    <option name="trace_order_centers" value="yes"/>
+    <!-- edges at 40% of the peak (~16 px, about the FWHM): the order wings have normalized flat values ~0.1, so after flat division
+         they add mostly noise to the summed spectrum.  10% edges (24 px) keep all the flux but halve the S/N of a plain sum. -->
+    <option name="order_edge_fraction" value="0.4"/>
     <option name="fit_order" value="4"/>
     <option name="write_output" value="yes"/>
     <option name="write_calib_output" value="yes"/>
