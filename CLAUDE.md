@@ -51,6 +51,18 @@ pass and fit functions in `docs/processes/spectroscopy.md`.
   -> `whole_chip`; `slitlet_validity_max_flat_roughness=0` for fiber orders; rerunning findSlitlets with overwrite_files=no re-reads the
   NORMALIZED master flat (different traces) - delete masterFlats too.
 - Verified (both modes, through extraction): `xml/verified/expert_2019-11-02.xml` (+ `-cpu`), template `EXPERT_echelle_template.xml`.
+- **v2.5.7-2.5.8 (2026-11-09)**: `ra_keyword=RA`/`dec_keyword=DEC` (fiber fed, catalog RA/DEC in degrees, no offsets; SKY/TUNG frames have none).
+  **94 full orders** on the chip (m ~161-68), not 78: the 15 bluest (x ~65-986) show only in the solar frames, 1 more red at x ~4066.
+  The uneven autodetect slitlets (e.g. (1934,1977) = 43 px) were NOT merged orders: scattered light between orders (11-15 ADU) sat above the
+  single background level of `extractSpectra`, so runs joined and split wrongly. New `slitlet_autodetect_method=order_peaks` +
+  `trace_order_centers=yes` (findOrderPeaks/traceOrderCenters): 78/78 orders, 0.074 px, GPU==CPU. Standalone comparison scripts in
+  `/nvme/cwarner/claude/scratch/expert/trace/` (compare.py scores any slitlo/slithi pair against 10%-edge reference peaks every 32 rows).
+  Frank's tracer: per-order 94% with fixed 12 px; per-fiber fails (5 px pitch too blended). MEGARA peak-local-max can't work (fiber sub-peaks).
+  **Aperture width matters**: the normalized flat keeps the fiber profile (wings ~0.1), so wide apertures + `extract full` (plain sum) add
+  amplified noise: 10% edges halved S/N; `order_edge_fraction=0.4` (~16 px) gives S/N 1.17x (solar)/1.31x (HD10476) vs v2.5.6. Next real gain:
+  flat-relative (1-d) or optimal extraction (unflat-fielded S/N is 1.3-2x higher). v2.5.6 outputs kept in `superFATBOYdata/expert-2019-11-02-{gpu,cpu}-v256`.
+  STAR frames all have `FIBER = ThAr_EHR` (fiber selector not at a telescope position?) - asked Frank. Report artifact:
+  https://claude.ai/artifact/VK56HadZXECYMpT16HYXCB (questions for Frank + shared RV checklist, db collection `checks`).
 
 ## RHO, FISICA, CIRCE, F2 2017, FourStar, FIRE; GPU pysurfit, triangles chaining, paging fix (2026-10-05/06, v2.4.21-2.4.31)
 
