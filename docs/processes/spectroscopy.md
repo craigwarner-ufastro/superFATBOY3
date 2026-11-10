@@ -134,6 +134,13 @@ Ones listed in a region file are kept, but a `WARNING` is logged.
 | `order_trace_step` | `8` | `trace_order_centers`: pixels between trace points along the dispersion |
 | `order_trace_window` | `6` | `trace_order_centers`: half-width of the window searched around the predicted center |
 | `order_trace_min_sigma` | `2.3` | `trace_order_centers`: minimum peak height above its local floor, in units of the unsmoothed cut's pixel noise (smoothing lowers the noise ~3×, so 2.3 is about a 7σ detection) |
+| `order_trace_extend` | `neighbors` | `trace_order_centers`: past the range an order was traced over, continue it with the linear trend of its two inner neighbors' shapes (`neighbors`), or extrapolate its own polynomial (`polynomial`, which was up to 5 px off at the EXPERT chip ends) |
+| `order_extrapolate` | `no` | `trace_order_centers`: `yes` = add orders past both ends that are too faint for the 1-d cut (see below) |
+| `order_extrapolate_frame` | none | FITS file(s), comma separated and summed, to confirm extrapolated orders on instead of the master flat (e.g. twilight/solar frames; raw frames are fine) |
+| `order_extrapolate_nfit`, `order_extrapolate_degree` | `30`, `2` | Orders nearest the end, and the polynomial degree in order number, that predict the next order |
+| `order_extrapolate_min_sigma` | `10` | Minimum peak of the mean profile along the predicted trace, in units of its statistical noise |
+| `order_extrapolate_min_coverage` | `0.5` | Minimum fraction of the dispersion length over which a predicted order is fully on the chip (it must also be on the chip at `slitlet_autodetect_x`) |
+| `slitlet_max_width` | `0` | Maximum slitlet/order width in px (0 = no limit). Autodetected slitlets wider than this are split at the minima between their peaks, or trimmed around a single peak; traced order edges are trimmed equally on both sides |
 
 **Tracing echelle and fiber orders by their centers** (`trace_order_centers = yes`, v2.5.8). For orders made of several blended fibers, or any
 order whose edges are soft, the center is far better defined than the edges. Each order is followed from its autodetected (or region-file)
@@ -150,6 +157,23 @@ edge errors (95th percentile) of 5.7 px for the default and 2.3 px for the cente
 27 px (blue) to 18 px (red). Frank's per-order tracer reached 94% of the orders with a fixed 12 px aperture, and could not trace the 4 fibers
 separately (5 px pitch). The MEGARA peak-local-max rule never saw one peak per order on any row. In the pipeline: 78 of 78 orders traced
 (`order_peak_min_sigma = 3` reaches the faintest end orders), 75 excellent and 3 good, GPU and CPU byte-identical.
+
+**Finding orders the flat barely lights** (`order_extrapolate = yes`, v2.5.9). A tungsten flat can be too faint in the blue for any 1-d cut to show
+the orders (EXPERT: 78 orders found, 94 on the chip; the bluest are 1.5-3.5σ in a 21-row cut). Integrating along the order gains ~15×, but the
+orders are curved, so the trace has to be predicted. Past each end the next order's center is predicted at every dispersion position from a
+polynomial (`order_extrapolate_degree`) in order number through the nearest `order_extrapolate_nfit` centers. The mean cross-dispersion profile
+along the whole predicted trace must peak within `order_trace_window` of it at `order_extrapolate_min_sigma` or more, with a profile shaped like
+its neighbor's (correlation 0.8). The order's shape is then refined from the centroids of its profile in 32 (or 16, 8) blocks along the
+dispersion, fit with `fit_order`; outside the measured blocks it follows its neighbors' trend. It is added, and the next one is predicted, until
+one fails, is too faint to measure, or leaves the chip. Added orders take their neighbors' widths. With `order_extrapolate_frame` the orders are
+confirmed on other frames (EXPERT: the two solar exposures, which light all 94 orders) while the slitmask still belongs to the flat; such orders
+have little flat signal, so use `flat_min_order_snr` in flatDivideSpec. Measured on EXPERT: a quadratic through 30 orders kept the 15 added blue
+orders' traces within 0.1-0.5 px (block rms on the solar frames) and the 280 s flat's traces within 0.9 px of the solar ones; a quartic, or fewer
+orders, amplifies small differences between the traces into ripples of several px that grow with each added order. The centroid (above half
+of the peak) is used because wide blue fiber orders have flat tops where the maximum jumps between fibers.
+
+**Faint order ends** (`order_trace_extend`, v2.5.9). An end order traced over only part of the dispersion (EXPERT order 1: rows 1152-3176) used
+to extrapolate its 4th-order fit, 3-5 px off at the chip ends against the solar frames; the neighbors' trend is within 1 px for every order.
 
 **Choosing `order_edge_fraction` for a plain sum.** The normalized flat keeps the fibers' cross-order profile, so an order's wings have flat
 values near 0.1 and flat division multiplies their noise ~10×. With `extract_method = full` (an unweighted sum) wide apertures then hurt: on
@@ -236,6 +260,7 @@ reaches the line-finding steps.
 | `flat_method` | `dome_on` | `dome_on`, or `dome_on-off` with `flat_type` properties on the flats |
 | `normalize_flat` | `yes` | Normalize within each slitlet |
 | `flat_selection` | `all` | `all` flats for the filter/grating, or `object_keyword` to use only flats with a matching object name |
+| `flat_min_order_snr` | `0` | MOS/IFU/echelle: a slitlet or order whose normalized flat has a per-pixel S/N below this (from differences along the dispersion, where a flat is smooth) gets a flat of 1 and a warning, instead of being divided by noise (0 = off). EXPERT uses 5: its 14 s tungsten flat has S/N 0.9-3 per pixel in the bluest orders and 2-3.5 in the reddest. |
 | `flat_low_thresh`, `flat_low_replace`, `flat_hi_thresh`, `flat_hi_replace` | `0`, `1`, `0`, `1` | After normalizing, replace pixels below or above the threshold with the replacement value (0 = off). Values may be fractional (e.g. `flat_low_thresh` = 0.3 stops dim slit-edge rows, where the normalized flat is ~0.1, from being amplified ~10x). On LUCI with `padding` = 3 this raised S/N but lowered extracted fluxes 10-20%, since the wing rows are then not flat-corrected; off by default. |
 | `prompt_for_missing_flat` | `yes` | If there is no matching flat, ask for a file. **Set to `no` for unattended runs**, or comment the process out entirely if you have no flats. |
 | `default_master_flat` | `None` | Use this master flat |

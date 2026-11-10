@@ -63,6 +63,13 @@ pass and fit functions in `docs/processes/spectroscopy.md`.
   flat-relative (1-d) or optimal extraction (unflat-fielded S/N is 1.3-2x higher). v2.5.6 outputs kept in `superFATBOYdata/expert-2019-11-02-{gpu,cpu}-v256`.
   STAR frames all have `FIBER = ThAr_EHR` (fiber selector not at a telescope position?) - asked Frank. Report artifact:
   https://claude.ai/artifact/VK56HadZXECYMpT16HYXCB (questions for Frank + shared RV checklist, db collection `checks`).
+- **v2.5.9 (2026-11-10)**: all 94 orders. No 78-order window held two orders (pitch 65->26 px); the 16 missing ones were past the ends.
+  `order_extrapolate` (quadratic in order number through 30 centers; confirm by mean profile along the whole predicted trace; refine by
+  block centroids; `order_extrapolate_frame` = the two solar .fz frames) -> 94, added traces 0.11-0.44 px. `order_trace_extend=neighbors`
+  (end orders' polynomial extrapolation was 3-5 px off), `slitlet_max_width=30`, flatDivideSpec `flat_min_order_snr=5` (14 s flat S/N per
+  pixel 0.9-4.8 in slitlets 1-20, 92-94 -> flat = 1). **Slitlet k = order m = 162 - k now**; `wc_expert_ehr.xml` renumbered. Scripts in
+  `/nvme/cwarner/claude/scratch/expert/extrap/` (unit.py binds the methods to a stub; solar.fits = sum of the 2 bs solar frames). v2.5.8 outputs
+  kept in `expert-2019-11-02-{gpu,cpu}-v258`. Open: rectify `qa_bs_tung14` is frame x 1.0079 on GPU (both modes in v2.5.8), raw on CPU.
 
 ## RHO, FISICA, CIRCE, F2 2017, FourStar, FIRE; GPU pysurfit, triangles chaining, paging fix (2026-10-05/06, v2.4.21-2.4.31)
 

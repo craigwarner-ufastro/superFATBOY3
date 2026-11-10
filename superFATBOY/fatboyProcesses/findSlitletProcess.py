@@ -161,6 +161,10 @@ class findSlitletProcess(fatboyProcess):
         if (slitlets is None):
             #Return np.empty lists
             return([], [], [], [])
+        maxWidth = int(self.getOption("slitlet_max_width", fdu.getTag()))
+        if (maxWidth > 0 and not normal):
+            nrows = int(self.getOption("order_peak_nrows", fdu.getTag()))
+            slitlets = self.capSlitletWidths(fdu, self.orderProfile(self.dispersionFirst(fdu, flatData), x_auto, nrows), slitlets, maxWidth)
         sylo = slitlets[:,0]
         syhi = slitlets[:,1]
         slitx = np.array([x_auto]*len(sylo))
@@ -716,6 +720,22 @@ class findSlitletProcess(fatboyProcess):
         self._optioninfo.setdefault('order_trace_window', 'trace_order_centers: half-width in pixels of the window around the predicted order\ncenter searched for the peak at each step.')
         self._options.setdefault('order_trace_min_sigma', '2.3')
         self._optioninfo.setdefault('order_trace_min_sigma', 'trace_order_centers: minimum height of the order peak above its local floor, in units of\nthe per-pixel noise of the unsmoothed cut, to accept a trace point.  Smoothing lowers the\nnoise by ~3x, so 2.3 is about a 7 sigma detection.')
+        self._options.setdefault('order_trace_extend', 'neighbors')
+        self._optioninfo.setdefault('order_trace_extend', 'trace_order_centers: how an order\'s center is continued past the range of the dispersion\ndirection it was traced over (faint order ends):\nneighbors (default) = the linear trend of the shape changes of its two inner neighbors\n(from the middle order outward), measured on EXPERT solar frames to stay within 1 px;\npolynomial = extrapolate its fit_order fit (was off by up to 5 px at the chip ends).')
+        self._options.setdefault('order_extrapolate', 'no')
+        self._optioninfo.setdefault('order_extrapolate', 'trace_order_centers: set to yes to look for orders beyond both ends of the detected ones,\nwhich are too faint in a 1-d cut (e.g. blue echelle orders in a tungsten flat).  The next\norder\'s trace is predicted from the trend of the nearest order_extrapolate_nfit orders\' centers\n(polynomial of order_extrapolate_degree in order number at every dispersion position), and is kept if the mean cross-dispersion profile\nalong the whole predicted trace has a peak of order_extrapolate_min_sigma within\norder_trace_window of it, shaped like its neighbor\'s profile.  It is then added and the next\none is predicted, until one fails or runs off the chip.  Each added order\'s shape is refined\nfrom the centroids of its profile in 32 (or 16, 8) blocks along the dispersion direction.  An added order is fully on the\nchip at slitlet_autodetect_x and for at least order_extrapolate_min_coverage of the\ndispersion length; it takes its traced neighbors\' widths.')
+        self._options.setdefault('order_extrapolate_nfit', '30')
+        self._optioninfo.setdefault('order_extrapolate_nfit', 'order_extrapolate: number of orders nearest the end whose centers predict the next one.\nOn EXPERT solar frames 30 with degree 2 kept 15 added orders within 0.1-0.5 px; degree 3-4\nor fewer orders amplify small differences between the traces into px-sized ripples.')
+        self._options.setdefault('order_extrapolate_degree', '2')
+        self._optioninfo.setdefault('order_extrapolate_degree', 'order_extrapolate: degree of the polynomial in order number, fit to the order_extrapolate_nfit\ncenters at each dispersion position, that predicts the next order.')
+        self._options.setdefault('order_extrapolate_min_sigma', '10')
+        self._optioninfo.setdefault('order_extrapolate_min_sigma', 'order_extrapolate: minimum height of the mean profile peak along a predicted order,\nin units of its statistical noise.')
+        self._options.setdefault('order_extrapolate_min_coverage', '0.5')
+        self._optioninfo.setdefault('order_extrapolate_min_coverage', 'order_extrapolate: minimum fraction of the dispersion length over which a predicted\norder lies fully on the chip.')
+        self._options.setdefault('order_extrapolate_frame', None)
+        self._optioninfo.setdefault('order_extrapolate_frame', 'order_extrapolate: a FITS file (or comma separated list, summed) to confirm the\npredicted orders on instead of the master flat, e.g. twilight/solar frames when the flat\nlamp is faint in the blue.  The first 2-d image extension is used and it must have the\nmaster flat\'s size; raw frames are fine (the profile floor is subtracted locally).\nNote that orders without flat signal are then flat divided by noise.')
+        self._options.setdefault('slitlet_max_width', '0')
+        self._optioninfo.setdefault('slitlet_max_width', 'Maximum width in pixels of a slitlet or order (0 = no limit).  In the auto-detect, a\nwider slitlet that holds two or more peaks in the smoothed cut (order_peak_smoothing,\norder_peak_min_sigma) is split at the minima between them, and one with a single peak is\ntrimmed to this width around it.  With trace_order_centers, wider edge offsets are trimmed\nequally on both sides.')
 
         self._options.setdefault('padding','0')
         self._optioninfo.setdefault('padding', 'Number of pixels to pad slitlets by on each side, into the empty\nrows between slitlets.  A gap narrower than 2*padding is split between\nits two neighbors so slitlets never overlap.  Applies to all tracing\nmethods.  Default=0')
@@ -1247,6 +1267,262 @@ class findSlitletProcess(fatboyProcess):
         return np.array(slitlets, dtype=np.int32)
     #end findOrderPeaks
 
+    #slitlet_max_width: split an auto-detected slitlet wider than maxWidth at the minima between the peaks of the smoothed
+    #cut inside it, or trim it to maxWidth around its single peak.  cut = cross-dispersion cut, slitlets = (n, 2) [lo, hi].
+    def capSlitletWidths(self, fdu, cut, slitlets, maxWidth):
+        smooth = float(self.getOption("order_peak_smoothing", fdu.getTag()))
+        minSigma = float(self.getOption("order_peak_min_sigma", fdu.getTag()))
+        minSep = int(self.getOption("order_peak_min_separation", fdu.getTag()))
+        sm = scipy.ndimage.gaussian_filter1d(np.asarray(cut, dtype=np.float64), smooth)
+        noise = self.cutNoise(cut)
+        out = []
+        for (lo, hi) in slitlets:
+            lo = int(lo)
+            hi = int(hi)
+            if (hi-lo+1 <= maxWidth):
+                out.append([lo, hi])
+                continue
+            seg = sm[lo:hi+1]
+            (pk, props) = scipy.signal.find_peaks(seg, distance=max(minSep, 1), prominence=max(minSigma*noise, 1.e-6))
+            if (len(pk) == 0):
+                pk = np.array([int(np.argmax(seg))])
+            #Split at the minimum between each pair of peaks
+            bounds = [lo]
+            for j in range(len(pk)-1):
+                bounds.append(lo+pk[j]+int(np.argmin(seg[pk[j]:pk[j+1]+1])))
+            bounds.append(hi+1)
+            pieces = []
+            for j in range(len(pk)):
+                (a, b) = (bounds[j], bounds[j+1]-1)
+                if (b-a+1 > maxWidth):
+                    #Trim around the peak
+                    p = lo+int(pk[j])
+                    a = max(a, min(p-maxWidth//2, b-maxWidth+1))
+                    b = a+maxWidth-1
+                pieces.append([a, b])
+            out.extend(pieces)
+            print("findSlitletProcess::capSlitletWidths> WARNING: Slitlet "+str(lo)+"-"+str(hi)+" is wider than slitlet_max_width = "+str(maxWidth)+": "+("split into "+str(pieces) if len(pieces) > 1 else "trimmed to "+str(pieces[0])))
+            self._log.writeLog(__name__, "Slitlet "+str(lo)+"-"+str(hi)+" is wider than slitlet_max_width = "+str(maxWidth)+": "+("split into "+str(pieces) if len(pieces) > 1 else "trimmed to "+str(pieces[0])), type=fatboyLog.WARNING)
+        return np.array(out, dtype=np.int32)
+    #end capSlitletWidths
+
+    #order_extrapolate_frame: sum of the first 2-d image of each file in a comma separated list, [dispersion, cross-dispersion].
+    #Returns None (and warns) if a file can't be read or has the wrong shape.
+    def readOrderFrame(self, fdu, value, shape):
+        total = None
+        for fname in value.split(","):
+            fname = fname.strip()
+            try:
+                hdus = pyfits.open(fname)
+                data = None
+                for hdu in hdus:
+                    if (hdu.data is not None and hdu.data.ndim == 2):
+                        data = np.asarray(hdu.data, dtype=np.float64)
+                        break
+                hdus.close()
+            except Exception as ex:
+                data = None
+                print("findSlitletProcess::readOrderFrame> WARNING: Could not read order_extrapolate_frame "+fname+": "+str(ex))
+                self._log.writeLog(__name__, "Could not read order_extrapolate_frame "+fname+": "+str(ex), type=fatboyLog.WARNING)
+            if (data is None or data.shape != shape):
+                print("findSlitletProcess::readOrderFrame> WARNING: order_extrapolate_frame "+fname+" has no 2-d image of shape "+str(shape)+".  Using the master flat.")
+                self._log.writeLog(__name__, "order_extrapolate_frame "+fname+" has no 2-d image of shape "+str(shape)+".  Using the master flat.", type=fatboyLog.WARNING)
+                return None
+            total = data if (total is None) else total+data
+        return self.dispersionFirst(fdu, total)
+    #end readOrderFrame
+
+    #Mean cross-dispersion profile of img [dispersion, cross-dispersion] along the trace c (one center per dispersion
+    #position), offsets -half..half, over the positions where the whole profile is on the chip.  Returns (profile, nrows).
+    def profileAlongTrace(self, img, c, half, ok=None):
+        offs = np.arange(-half, half+1, dtype=np.float64)
+        if (ok is None):
+            ok = (c-half >= 0)*(c+half <= img.shape[1]-1)
+        if (ok.sum() == 0):
+            return (None, 0)
+        dd = np.where(ok)[0].astype(np.float64)
+        xs = c[ok].reshape(-1, 1)+offs.reshape(1, -1)
+        v = map_coordinates(img, [np.repeat(dd.reshape(-1, 1), len(offs), axis=1), xs], order=1)
+        return (v.mean(0), int(ok.sum()))
+    #end profileAlongTrace
+
+    #order_extrapolate: predict the next order beyond each end of centers (list of fitted centers along the dispersion
+    #direction, in cross-dispersion order) from the trend of the nearest order_extrapolate_nfit, and keep it while the mean profile along the
+    #predicted trace in img shows an order.  Returns (low, high): lists of (center array, sigma, shift, rows, block rms),
+    #low going outward from the first order.
+    def extrapolateOrders(self, fdu, img, centers, d0):
+        minSigma = float(self.getOption("order_extrapolate_min_sigma", fdu.getTag()))
+        minCov = float(self.getOption("order_extrapolate_min_coverage", fdu.getTag()))
+        smooth = float(self.getOption("order_peak_smoothing", fdu.getTag()))
+        win = int(self.getOption("order_trace_window", fdu.getTag()))
+        nfitOpt = int(self.getOption("order_extrapolate_nfit", fdu.getTag()))
+        degOpt = int(self.getOption("order_extrapolate_degree", fdu.getTag()))
+        (ndisp, ncross) = img.shape
+        found = {'low':[], 'high':[]}
+        if (len(centers) < 5):
+            return (found['low'], found['high'])
+        #Per-pixel noise of single rows
+        pn = float(np.median([self.cutNoise(np.asarray(img[r,:], dtype=np.float64)) for r in range(ndisp//40, ndisp, max(ndisp//40, 1))]))
+        for side in ('low', 'high'):
+            cs = list(centers)
+            while (len(found[side]) < 100):
+                nfit = min(nfitOpt, len(cs))
+                deg = min(degOpt, nfit-2)
+                if (side == 'low'):
+                    fit = cs[:nfit]
+                    kfit = np.arange(nfit, dtype=np.float64)
+                    knew = -1.
+                else:
+                    fit = cs[-nfit:]
+                    kfit = np.arange(nfit, dtype=np.float64)
+                    knew = float(nfit)
+                kmean = kfit.mean()
+                ksd = kfit.std()
+                coeffs = np.polyfit((kfit-kmean)/ksd, np.array(fit), deg)
+                cpred = np.zeros(ndisp)
+                for i in range(deg+1):
+                    cpred += coeffs[i]*((knew-kmean)/ksd)**(deg-i)
+                ref = fit[0] if (side == 'low') else fit[-1]
+                half = int(np.median(np.abs(cpred-ref))/2)
+                if (half < 3):
+                    break
+                ok = (cpred-half >= 0)*(cpred+half <= ncross-1)
+                if (ok.sum() < minCov*ndisp or not ok[d0]):
+                    print("findSlitletProcess::extrapolateOrders> The next order on the "+side+" side (predicted at "+formatNum(cpred[d0])+") is not on the chip at "+str(d0)+" or for "+str(minCov)+" of the dispersion length.")
+                    self._log.writeLog(__name__, "The next order on the "+side+" side (predicted at "+formatNum(cpred[d0])+") is not on the chip at "+str(d0)+" or for "+str(minCov)+" of the dispersion length.")
+                    break
+                (prof, nrow) = self.profileAlongTrace(img, cpred, half, ok)
+                (tprof, tnrow) = self.profileAlongTrace(img, ref, half)
+                prof = scipy.ndimage.gaussian_filter1d(prof, smooth)
+                e = max(half//3, 2)
+                floor = np.linspace(prof[:e].mean(), prof[-e:].mean(), len(prof))
+                q = prof-floor
+                i = int(np.argmax(q[e:len(q)-e]))+e
+                shift = self.peakCentroid(q, i)-half
+                #Statistical noise of the mean, floor-subtracted profile (smoothing is not counted, so conservative)
+                sig = q[i]/(pn*math.sqrt(2./nrow))
+                corr = 0.
+                if (tprof is not None):
+                    tp = scipy.ndimage.gaussian_filter1d(tprof, smooth)
+                    tp = np.roll(tp-tp.min(), i-half)
+                    corr = float(np.corrcoef(q[e:len(q)-e], tp[e:len(q)-e])[0,1])
+                accepted = (sig >= minSigma and corr >= 0.8 and abs(shift) <= win)
+                msg = side+" side: predicted order at "+formatNum(cpred[d0])+": shift "+formatNum(shift)+" px, peak "+formatNum(sig)+" sigma, profile correlation with its neighbor "+formatNum(corr)+", "+str(nrow)+" rows: "
+                if (not accepted):
+                    print("findSlitletProcess::extrapolateOrders> "+msg+"not an order, stopping.")
+                    self._log.writeLog(__name__, msg+"not an order, stopping.")
+                    break
+                #Refine the shape: peak positions in blocks along the dispersion direction, fit with fit_order
+                (c, brms, nblk, drange) = self.refineOrderTrace(fdu, img, cpred+shift, half, pn)
+                if (brms is None):
+                    print("findSlitletProcess::extrapolateOrders> "+msg+"too faint to measure its shape, stopping.")
+                    self._log.writeLog(__name__, msg+"too faint to measure its shape, stopping.")
+                    break
+                #Outside the measured blocks, continue with the trend of the two inner neighbors' shapes (as order_trace_extend)
+                if (len(cs) >= 2):
+                    (a, b) = (cs[0], cs[1]) if (side == 'low') else (cs[-1], cs[-2])
+                    (r0, r1) = drange
+                    for (d1, d2, rf) in ((0, r0, r0), (r1+1, ndisp, r1)):
+                        if (d2 > d1):
+                            c[d1:d2] = c[rf]+2*(a[d1:d2]-a[rf])-(b[d1:d2]-b[rf])
+                print("findSlitletProcess::extrapolateOrders> "+msg+"ADDED, refined in "+str(nblk)+" blocks (rms "+formatNum(brms)+" px).")
+                self._log.writeLog(__name__, msg+"ADDED, refined in "+str(nblk)+" blocks (rms "+formatNum(brms)+" px).")
+                found[side].append((c, sig, shift, nrow, brms))
+                if (side == 'low'):
+                    cs.insert(0, c)
+                else:
+                    cs.append(c)
+        return (found['low'], found['high'])
+    #end extrapolateOrders
+
+    #order_extrapolate: correct the predicted center c of an added order.  The peak of the mean profile is measured in 32
+    #blocks along the dispersion direction within order_trace_window of the current trace, and the offsets are fit with
+    #fit_order (clipped) and added; twice, so blocks where the prediction drifted out of the window are recovered.  A faint
+    #order is tried again with 16 and then 8 longer blocks.  Returns (corrected center, rms of the block offsets about the
+    #fit, number of blocks used, (first, last) dispersion position measured); rms is None if the shape could not be measured.
+    def refineOrderTrace(self, fdu, img, c, half, pn):
+        for nb in (32, 16, 8):
+            (cnew, rms, nused, drange) = self.refineOrderTraceBlocks(fdu, img, c, half, pn, nb)
+            if (rms is not None):
+                break
+        return (cnew, rms, nused, drange)
+    #end refineOrderTrace
+
+    #Centroid of the part of profile q above half of its peak at index j (contiguous with j).  Wide fiber orders have a
+    #flat top with one bump per fiber, where the maximum jumps between bumps but the centroid does not.
+    def peakCentroid(self, q, j):
+        a = j
+        while (a > 0 and q[a-1] > 0.5*q[j]):
+            a -= 1
+        b = j
+        while (b < len(q)-1 and q[b+1] > 0.5*q[j]):
+            b += 1
+        w = q[a:b+1]
+        return float((np.arange(a, b+1)*w).sum()/w.sum())
+    #end peakCentroid
+
+    #One refineOrderTrace attempt with nb blocks
+    def refineOrderTraceBlocks(self, fdu, img, c, half, pn, nb):
+        smooth = float(self.getOption("order_peak_smoothing", fdu.getTag()))
+        win = int(self.getOption("order_trace_window", fdu.getTag()))
+        order = int(self.getOption("fit_order", fdu.getTag()))
+        (ndisp, ncross) = img.shape
+        dall = np.arange(ndisp)
+        dmid = 0.5*(ndisp-1)
+        u = (dall-dmid)/dmid
+        c = c.copy()
+        rms = None
+        nused = 0
+        drange = None
+        for it in range(2):
+            ok = (c-half >= 0)*(c+half <= ncross-1)
+            bu = []
+            boff = []
+            bd = []
+            for b in np.array_split(np.where(ok)[0], nb):
+                if (len(b) < 8):
+                    continue
+                sel = np.zeros(ndisp, dtype=bool)
+                sel[b] = True
+                (bp, bn) = self.profileAlongTrace(img, c, half, sel)
+                bp = scipy.ndimage.gaussian_filter1d(bp, smooth)
+                e = max(half//3, 2)
+                floor = np.linspace(bp[:e].mean(), bp[-e:].mean(), len(bp))
+                q = bp-floor
+                lo = max(half-win, 1)
+                hi = min(half+win, len(q)-2)
+                j = lo+int(np.argmax(q[lo:hi+1]))
+                if (j == lo or j == hi or q[j] < 5*pn*math.sqrt(2./bn)):
+                    continue
+                off = self.peakCentroid(q, j)-half
+                bu.append(u[b].mean())
+                boff.append(off)
+                bd.append((int(b[0]), int(b[-1])))
+            if (len(bu) < max(order+3, nb//4)):
+                break
+            bu = np.array(bu)
+            boff = np.array(boff)
+            good = np.ones(len(bu), dtype=bool)
+            for k in range(5):
+                coeffs = np.polyfit(bu[good], boff[good], order)
+                resid = boff-np.polyval(coeffs, bu)
+                sig = 1.4826*np.median(np.abs(resid[good]))
+                newgood = np.abs(resid) < max(3*sig, 0.5)
+                if ((newgood == good).all() or newgood.sum() < order+3):
+                    break
+                good = newgood
+            #Outside the measured blocks the correction is held at its end values, not extrapolated
+            corr = np.polyval(coeffs, np.clip(u, bu[good].min(), bu[good].max()))
+            if (np.abs(corr).max() > win):
+                break
+            c += corr
+            rms = float(np.std(resid[good]))
+            nused = int(good.sum())
+            gi = np.where(good)[0]
+            drange = (bd[gi[0]][0], bd[gi[-1]][1])
+        return (c, rms, nused, drange)
+    #end refineOrderTraceBlocks
+
     #trace_order_centers = yes: trace the center of each order (peak of the smoothed cut) along the dispersion direction,
     #fit it, and put the edges at the order's median order_edge_fraction half-widths.  The slitlets come from a region file
     #or the autodetect (best with slitlet_autodetect_method = order_peaks), and their centers seed the traces.
@@ -1451,9 +1727,65 @@ class findSlitletProcess(fatboyProcess):
             centers[j] = shape+0.5*(float(sylo[j])+float(syhi[j]))
             n_fallback += 1
 
+        #order_trace_extend = neighbors: outside the range an order was traced over, continue it with the linear trend of the
+        #shape changes of its two inner neighbors (toward the middle order) instead of extrapolating its polynomial.
+        #Done from the middle outward, so the neighbors have already been continued.
+        if (self.getOption("order_trace_extend", fdu.getTag()).lower() == "neighbors" and nslits >= 3):
+            mid = nslits//2
+            n_ext = 0
+            for j in list(range(mid, nslits))+list(range(mid-1, -1, -1)):
+                if (ranges[j] is None):
+                    continue
+                inner = [j-1, j-2] if (j >= mid) else [j+1, j+2]
+                if (inner[1] < 0 or inner[1] >= nslits):
+                    continue
+                (a, b) = (centers[inner[0]], centers[inner[1]])
+                (r0, r1) = ranges[j]
+                for (d1, d2, ref) in ((0, r0, r0), (r1+1, ndisp, r1)):
+                    if (d2 <= d1):
+                        continue
+                    centers[j][d1:d2] = centers[j][ref]+2*(a[d1:d2]-a[ref])-(b[d1:d2]-b[ref])
+                n_ext += 1
+            print("findSlitletProcess::traceOrderCenters> Continued "+str(n_ext)+" order traces past their traced ranges with their neighbors' shapes (order_trace_extend = neighbors).")
+            self._log.writeLog(__name__, "Continued "+str(n_ext)+" order traces past their traced ranges with their neighbors' shapes (order_trace_extend = neighbors).")
+
+        #order_extrapolate: add the orders beyond both ends that are too faint for the 1-d cut
+        extrap = [False]*nslits
+        if (self.getOption("order_extrapolate", fdu.getTag()).lower() == "yes"):
+            trimg = img
+            frameOpt = self.getOption("order_extrapolate_frame", fdu.getTag())
+            if (frameOpt is not None and str(frameOpt).strip() != ""):
+                frame = self.readOrderFrame(fdu, str(frameOpt), flatData.shape)
+                if (frame is not None):
+                    trimg = frame
+                    print("findSlitletProcess::traceOrderCenters> Confirming extrapolated orders on "+str(frameOpt))
+                    self._log.writeLog(__name__, "Confirming extrapolated orders on "+str(frameOpt))
+            (lowNew, highNew) = self.extrapolateOrders(fdu, trimg, centers, int(slitx[0]))
+            nlow = len(lowNew)
+            nhigh = len(highNew)
+            if (nlow+nhigh > 0):
+                newl = lowNew[::-1]
+                centers = [t[0] for t in newl]+centers+[t[0] for t in highNew]
+                ranges = [None]*nlow+ranges+[None]*nhigh
+                #QA: coverage = fraction of the dispersion length on the chip, rms = scatter of the block peak positions
+                stats = [(100.*t[3]/ndisp, t[4]) for t in newl]+stats+[(100.*t[3]/ndisp, t[4]) for t in highNew]
+                extrap = [True]*nlow+extrap+[True]*nhigh
+                d0 = int(slitx[0])
+                sylo = np.concatenate([[int(t[0][d0]) for t in newl], np.asarray(sylo, dtype=np.int32), [int(t[0][d0]) for t in highNew]]).astype(np.int32)
+                syhi = np.concatenate([[int(t[0][d0]) for t in newl], np.asarray(syhi, dtype=np.int32), [int(t[0][d0]) for t in highNew]]).astype(np.int32)
+                slitx = np.concatenate([[d0]*nlow, np.asarray(slitx), [d0]*nhigh]).astype(np.int32)
+                slitw = np.concatenate([[slitw[0]]*nlow, np.asarray(slitw), [slitw[0]]*nhigh]).astype(np.int32)
+                nslits = len(centers)
+            print("findSlitletProcess::traceOrderCenters> order_extrapolate added "+str(nlow)+" order(s) below and "+str(nhigh)+" above the "+str(nslits-nlow-nhigh)+" detected ones: "+str(nslits)+" orders.")
+            self._log.writeLog(__name__, "order_extrapolate added "+str(nlow)+" order(s) below and "+str(nhigh)+" above the "+str(nslits-nlow-nhigh)+" detected ones: "+str(nslits)+" orders.")
+            self.reportLine(fdu, str(nlow+nhigh)+" faint order(s) added by order_extrapolate ("+str(nslits)+" in all)", status="ok")
+
         #Edge offsets: each order's median order_edge_fraction half-widths along its traced range
         offsets = []
         for j in range(nslits):
+            if (extrap[j]):
+                offsets.append(None)
+                continue
             dl = []
             dh = []
             (r0, r1) = ranges[j] if (ranges[j] is not None) else (hlo, hhi)
@@ -1475,6 +1807,22 @@ class findSlitletProcess(fatboyProcess):
                 offsets.append((float(np.median(dl)), float(np.median(dh))))
             else:
                 offsets.append((0.5*(float(syhi[j])-float(sylo[j])), 0.5*(float(syhi[j])-float(sylo[j]))))
+        #Extrapolated orders take the median offsets of the 3 nearest detected ones
+        det = [j for j in range(nslits) if not extrap[j]]
+        for j in range(nslits):
+            if (offsets[j] is None):
+                nbrs = sorted(det, key=lambda n: abs(n-j))[:3]
+                offsets[j] = (float(np.median([offsets[n][0] for n in nbrs])), float(np.median([offsets[n][1] for n in nbrs])))
+        #slitlet_max_width: trim wider orders equally on both sides
+        maxWidth = int(self.getOption("slitlet_max_width", fdu.getTag()))
+        if (maxWidth > 0):
+            for j in range(nslits):
+                (a, b) = offsets[j]
+                if (a+b+1 > maxWidth):
+                    excess = 0.5*(a+b+1-maxWidth)
+                    offsets[j] = (a-excess, b-excess)
+                    print("findSlitletProcess::traceOrderCenters> WARNING: Order "+str(j+1)+" is "+formatNum(a+b+1)+" px wide, more than slitlet_max_width = "+str(maxWidth)+": trimmed.")
+                    self._log.writeLog(__name__, "Order "+str(j+1)+" is "+formatNum(a+b+1)+" px wide, more than slitlet_max_width = "+str(maxWidth)+": trimmed.", type=fatboyLog.WARNING)
 
         yloMask = np.zeros((nslits, ndisp))
         yhiMask = np.zeros((nslits, ndisp))

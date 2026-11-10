@@ -2,7 +2,7 @@
 
 *[Docs home](README.md)*
 
-**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.8.
+**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.9.
 Run `superFatboy3.py -list` yourself for the live list, or regenerate this file with
 `python3 docs/gen_options_reference.py`. For prose descriptions of what each process does, see the
 [process guide](processes/README.md).
@@ -387,6 +387,12 @@ Set in the `<parameters>` section of the XML file with `<param name="..." value=
 | `n_segments` | `1` | Number of piecewise functions to fit.  Should be 2 for MIRADAS, 1 for most other cases. |
 | `narrow_gaps_between_slitlets` | `no` | Set to yes for closely packed slitlets whose boundaries are only a dip in flux rather than a drop to background.  cross_correlation edge tracing rejects any datapoint failing the cut1d_max_threshold (peak vs lower quartile) check, which assumes one side of every edge is dark background, so every datapoint along a packed boundary is rejected. With yes, such a datapoint is measured with local_minimum instead.  Unlike auto, which switches a whole edge only when it finds 0 datapoints, this switches point by point, so it also handles an edge that is a step along part of the slit and packed along the rest. |
 | `order_edge_fraction` | `0.1` | slitlet_autodetect_method = order_peaks and trace_order_centers: an order's edges are where the smoothed cut falls to this fraction of its peak height above the floor of the valley next to it.  0.1 keeps essentially all of the flux; 0.5 = half maximum. |
+| `order_extrapolate` | `no` | trace_order_centers: set to yes to look for orders beyond both ends of the detected ones, which are too faint in a 1-d cut (e.g. blue echelle orders in a tungsten flat).  The next order's trace is predicted from the trend of the nearest order_extrapolate_nfit orders' centers (polynomial of order_extrapolate_degree in order number at every dispersion position), and is kept if the mean cross-dispersion profile along the whole predicted trace has a peak of order_extrapolate_min_sigma within order_trace_window of it, shaped like its neighbor's profile.  It is then added and the next one is predicted, until one fails or runs off the chip.  Each added order's shape is refined from the centroids of its profile in 32 (or 16, 8) blocks along the dispersion direction.  An added order is fully on the chip at slitlet_autodetect_x and for at least order_extrapolate_min_coverage of the dispersion length; it takes its traced neighbors' widths. |
+| `order_extrapolate_degree` | `2` | order_extrapolate: degree of the polynomial in order number, fit to the order_extrapolate_nfit centers at each dispersion position, that predicts the next order. |
+| `order_extrapolate_frame` | `None` | order_extrapolate: a FITS file (or comma separated list, summed) to confirm the predicted orders on instead of the master flat, e.g. twilight/solar frames when the flat lamp is faint in the blue.  The first 2-d image extension is used and it must have the master flat's size; raw frames are fine (the profile floor is subtracted locally). Note that orders without flat signal are then flat divided by noise. |
+| `order_extrapolate_min_coverage` | `0.5` | order_extrapolate: minimum fraction of the dispersion length over which a predicted order lies fully on the chip. |
+| `order_extrapolate_min_sigma` | `10` | order_extrapolate: minimum height of the mean profile peak along a predicted order, in units of its statistical noise. |
+| `order_extrapolate_nfit` | `30` | order_extrapolate: number of orders nearest the end whose centers predict the next one. On EXPERT solar frames 30 with degree 2 kept 15 added orders within 0.1-0.5 px; degree 3-4 or fewer orders amplify small differences between the traces into px-sized ripples. |
 | `order_peak_min_separation` | `12` | slitlet_autodetect_method = order_peaks: minimum distance in pixels between order peaks. |
 | `order_peak_min_sigma` | `4.0` | slitlet_autodetect_method = order_peaks: minimum prominence of an order peak in the smoothed cut, in units of the per-pixel noise of the unsmoothed cut. |
 | `order_peak_nrows` | `21` | slitlet_autodetect_method = order_peaks and trace_order_centers: number of rows along the dispersion direction medianed into each cross-dispersion cut. |
@@ -394,6 +400,7 @@ Set in the `<parameters>` section of the XML file with `<param name="..." value=
 | `order_shape_fallback` | `straight` | traceOrders only.  straight (default) = an edge whose trace fails (too few points, low coverage, high residuals) gets a straight line, as before.  neighbors = for echelle or fiber orders whose curvature changes smoothly from order to order: an edge whose trace fails, or whose shape differs from the median shape of its nearest traced edges (2 on each side) by more than order_shape_max_deviation, gets that median shape instead.  A straight edge on a strongly curved order makes a slitlet region that cuts across its neighbors. |
 | `order_shape_max_deviation` | `3.0` | order_shape_fallback = neighbors only.  Largest allowed difference in pixels (95th percentile along the dispersion direction) between a traced edge and the median shape of its neighboring edges before the edge is replaced. |
 | `order_step_size` | `5` | Step size in pixels for tracing out orders, default = 5. |
+| `order_trace_extend` | `neighbors` | trace_order_centers: how an order's center is continued past the range of the dispersion direction it was traced over (faint order ends): neighbors (default) = the linear trend of the shape changes of its two inner neighbors (from the middle order outward), measured on EXPERT solar frames to stay within 1 px; polynomial = extrapolate its fit_order fit (was off by up to 5 px at the chip ends). |
 | `order_trace_min_sigma` | `2.3` | trace_order_centers: minimum height of the order peak above its local floor, in units of the per-pixel noise of the unsmoothed cut, to accept a trace point.  Smoothing lowers the noise by ~3x, so 2.3 is about a 7 sigma detection. |
 | `order_trace_step` | `8` | trace_order_centers: step in pixels along the dispersion direction between trace points. |
 | `order_trace_window` | `6` | trace_order_centers: half-width in pixels of the window around the predicted order center searched for the peak at each step. |
@@ -413,6 +420,7 @@ Set in the `<parameters>` section of the XML file with `<param name="..." value=
 | `slitlet_autodetect_use_median` | `no` | Set to yes to use median rather than sum for auto detection |
 | `slitlet_autodetect_use_orig_algorithm` | `no` | Set to yes to auto-detect slitlets with the original extractSpectra algorithm (extractSpectra_orig, versions <= 2.3.29): global sigma-clipped background, no trough splitting. |
 | `slitlet_autodetect_x` | `1024` | Central pixel in continuum direction for auto-detecting slitlets if no region file. |
+| `slitlet_max_width` | `0` | Maximum width in pixels of a slitlet or order (0 = no limit).  In the auto-detect, a wider slitlet that holds two or more peaks in the smoothed cut (order_peak_smoothing, order_peak_min_sigma) is split at the minima between them, and one with a single peak is trimmed to this width around it.  With trace_order_centers, wider edge offsets are trimmed equally on both sides. |
 | `slitlet_trace_boxsize` | `21` | Boxsize in cross-dispersion direction of 1-d cut for tracing in individual mode |
 | `slitlet_trace_yhi` | `-1` | Upper bound in cross-dispersion direction of 1-d cut for tracing in group mode (-1 = 3/4 ysize) |
 | `slitlet_trace_ylo` | `-1` | Lower bound in cross-dispersion direction of 1-d cut for tracing in group mode (-1 = 1/4 ysize) |
@@ -460,6 +468,7 @@ Set in the `<parameters>` section of the XML file with `<param name="..." value=
 | `flat_low_replace` | `1` | Value for normalized flat pixels below flat_low_thresh |
 | `flat_low_thresh` | `0` | Pixels of the normalized flat (per slitlet for MOS) below this value are replaced by flat_low_replace, e.g. 0.3 so dim slit-edge rows are not amplified by flat division.  0 = off |
 | `flat_method` | `dome_on` | dome_on \| dome_on-off |
+| `flat_min_order_snr` | `0` | MOS/IFU/echelle: a slitlet or order whose normalized flat has a per-pixel signal-to-noise below this (measured from differences along the dispersion direction) gets a flat of 1, so it is not divided by noise, with a warning.  0 = off.  E.g. blue echelle orders that a tungsten lamp barely lights. |
 | `flat_selection` | `all` | all \| object_keyword |
 | `normalize_flat` | `yes` |  |
 | `prompt_for_missing_flat` | `yes` |  |

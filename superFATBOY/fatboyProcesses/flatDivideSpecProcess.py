@@ -568,6 +568,46 @@ class flatDivideSpecProcess(fatboyProcess):
         return calibs
     #end getCalibs
 
+    #flat_min_order_snr: set the normalized flat to 1 in slitlets/orders whose flat signal-to-noise is below minSnr, so they
+    #are not divided by noise (e.g. blue echelle orders a tungsten lamp barely lights).  The per-pixel noise is measured from
+    #differences along the dispersion direction, along which a flat is smooth; the normalized median is 1, so S/N = 1/noise.
+    def unflattenFaintSlitlets(self, masterFlat, slitmask, nslits, minSnr, fdu):
+        data = masterFlat.getData()
+        onGPU = type(data).__module__.startswith("cupy")
+        flat = cp.asnumpy(data) if onGPU else np.asarray(data)
+        smask = slitmask.getData()
+        if (type(smask).__module__.startswith("cupy")):
+            smask = cp.asnumpy(smask)
+        axis = 0 if (masterFlat.dispersion == masterFlat.DISPERSION_VERTICAL) else 1
+        dflat = np.abs(np.diff(flat, axis=axis))
+        both = np.diff(smask, axis=axis) == 0
+        smaskd = smask[:-1,:] if (axis == 0) else smask[:,:-1]
+        faint = []
+        for j in range(nslits):
+            b = both*(smaskd == j+1)
+            if (b.sum() < 100):
+                continue
+            noise = 1.4826*np.median(dflat[b])/math.sqrt(2)
+            snr = 1./noise if (noise > 0) else 1.e9
+            if (snr < minSnr):
+                faint.append((j, snr))
+        if (len(faint) == 0):
+            return
+        for (j, snr) in faint:
+            slit = (smask == j+1)
+            if (onGPU):
+                data[cp.asarray(slit)] = 1
+            else:
+                data[slit] = 1
+            print("flatDivideSpecProcess::normalizeFlat> WARNING: Slitlet "+str(j+1)+" of "+masterFlat._id+" has flat S/N "+formatNum(snr)+" per pixel, below flat_min_order_snr = "+str(minSnr)+": its flat is set to 1 (not flat fielded).")
+            self._log.writeLog(__name__, "Slitlet "+str(j+1)+" of "+masterFlat._id+" has flat S/N "+formatNum(snr)+" per pixel, below flat_min_order_snr = "+str(minSnr)+": its flat is set to 1 (not flat fielded).", type=fatboyLog.WARNING)
+        masterFlat.updateData(data)
+        try:
+            self._shortlog.reportLine(self._pname, fdu.getFullId(), str(len(faint))+" slitlet(s) with flat S/N < "+str(minSnr)+" not flat fielded: "+", ".join([str(j+1) for (j, snr) in faint]), status="warn")
+        except Exception:
+            pass
+    #end unflattenFaintSlitlets
+
     #Renormalize master flat to median value of 1 (and for each slitlet/order in MOS/IFU data)
     def normalizeFlat(self, masterFlat, fdu, prevProc, calibs):
         print("flatDivideSpecProcess::normalizeFlat> Normalizing master flat "+masterFlat._id)
@@ -683,6 +723,9 @@ class flatDivideSpecProcess(fatboyProcess):
                 masterFlat.updateData(data)
                 if (masterFlat.hasProperty("noisemap")):
                     masterFlat.tagDataAs("noisemap", nm)
+            minSnr = float(self.getOption("flat_min_order_snr", fdu.getTag()))
+            if (minSnr > 0):
+                self.unflattenFaintSlitlets(masterFlat, slitmask, nslits, minSnr, fdu)
         #Set property normalized = True
         masterFlat.setProperty("normalized", True)
         outdir = str(self._fdb.getParam("outputdir", fdu.getTag()))
@@ -717,6 +760,8 @@ class flatDivideSpecProcess(fatboyProcess):
         self._optioninfo.setdefault('flat_low_thresh', 'Pixels of the normalized flat (per slitlet for MOS) below this\nvalue are replaced by flat_low_replace, e.g. 0.3 so dim slit-edge\nrows are not amplified by flat division.  0 = off')
         self._options.setdefault('flat_low_replace', '1')
         self._optioninfo.setdefault('flat_low_replace', 'Value for normalized flat pixels below flat_low_thresh')
+        self._options.setdefault('flat_min_order_snr', '0')
+        self._optioninfo.setdefault('flat_min_order_snr', 'MOS/IFU/echelle: a slitlet or order whose normalized flat has a per-pixel signal-to-noise\nbelow this (measured from differences along the dispersion direction) gets a flat of 1,\nso it is not divided by noise, with a warning.  0 = off.  E.g. blue echelle orders that a\ntungsten lamp barely lights.')
         self._options.setdefault('flat_hi_thresh', '0')
         self._optioninfo.setdefault('flat_hi_thresh', 'Pixels of the normalized flat above this value are replaced by\nflat_hi_replace.  0 = off')
         self._options.setdefault('flat_hi_replace', '1')
