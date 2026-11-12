@@ -70,6 +70,9 @@ pass and fit functions in `docs/processes/spectroscopy.md`.
   pixel 0.9-4.8 in slitlets 1-20, 92-94 -> flat = 1). **Slitlet k = order m = 162 - k now**; `wc_expert_ehr.xml` renumbered. Scripts in
   `/nvme/cwarner/claude/scratch/expert/extrap/` (unit.py binds the methods to a stub; solar.fits = sum of the 2 bs solar frames). v2.5.8 outputs
   kept in `expert-2019-11-02-{gpu,cpu}-v258`. Open: rectify `qa_bs_tung14` is frame x 1.0079 on GPU (both modes in v2.5.8), raw on CPU.
+- **v2.5.10**: log says "Found 78 slitlets in the master flat" then "94 orders ...: 78 traced, 16 added" + final windows (Craig missed the added
+  16). The runs came from `xml/claude_expert_{gpu,cpu}.xml` (Craig later pointed the gpu copy at `-gpu2`). Resuming from on-disk
+  `biasSubtracted/` files gives a different master flat (bs files differ from raw - mbias by <= 0.41 ADU; open).
 
 ## RHO, FISICA, CIRCE, F2 2017, FourStar, FIRE; GPU pysurfit, triangles chaining, paging fix (2026-10-05/06, v2.4.21-2.4.31)
 

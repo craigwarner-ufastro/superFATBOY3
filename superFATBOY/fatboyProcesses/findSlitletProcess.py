@@ -1554,8 +1554,11 @@ class findSlitletProcess(fatboyProcess):
             if ('masterLamp' in calibs):
                 lampData = calibs['masterLamp'].getData(force_cpu=True)
             (sylo, syhi, slitx, slitw) = self.autoDetectSlitlets(fdu, masterFlat.getData(force_cpu=True).copy(), normal=isNormalized, lampData=lampData)
-            print("findSlitletProcess::traceOrderCenters> Found "+str(len(sylo))+" slitlets: "+str(list(zip(sylo, syhi))))
-            self._log.writeLog(__name__, "Found "+str(len(sylo))+" slitlets: "+str(list(zip(sylo, syhi))))
+            foundMsg = "Found "+str(len(sylo))+" slitlets in the master flat"
+            if (self.getOption("order_extrapolate", fdu.getTag()).lower() == "yes"):
+                foundMsg += " (order_extrapolate may add more past the ends; final list below)"
+            print("findSlitletProcess::traceOrderCenters> "+foundMsg+": "+str(list(zip(sylo, syhi))))
+            self._log.writeLog(__name__, foundMsg+": "+str(list(zip(sylo, syhi))))
             if ((nslits_ref > 0 and len(sylo) != nslits_ref) or len(sylo) == 0):
                 print("findSlitletProcess::traceOrderCenters> ERROR: Could not find region file associated with "+fdu.getFullId()+" and auto-detect found incorrect number of slitlets! Discarding Image!")
                 self._log.writeLog(__name__, "Could not find region file associated with "+fdu.getFullId()+" and auto-detect found incorrect number of slitlets!  Discarding Image!", type=fatboyLog.ERROR)
@@ -1847,8 +1850,18 @@ class findSlitletProcess(fatboyProcess):
             else:
                 self.reportSlitTraceQA(fdu, j, [cov], [rms], False, minCovFrac, maxResidualError)
         rmsList = [s[1] for s in stats if s[1] is not None]
-        print("findSlitletProcess::traceOrderCenters> Traced "+str(len(traced))+" of "+str(nslits)+" order centers for "+fdu.getFullId()+": median residual "+formatNum(np.median(rmsList))+" px, widths "+formatNum(min([a+b for (a, b) in offsets]))+" - "+formatNum(max([a+b for (a, b) in offsets]))+" px; "+str(n_fallback)+" took their neighbors' shape.")
-        self._log.writeLog(__name__, "Traced "+str(len(traced))+" of "+str(nslits)+" order centers for "+fdu.getFullId()+": median residual "+formatNum(np.median(rmsList))+" px, widths "+formatNum(min([a+b for (a, b) in offsets]))+" - "+formatNum(max([a+b for (a, b) in offsets]))+" px; "+str(n_fallback)+" took their neighbors' shape.")
+        #Final summary: how many orders came from the flat and how many were added, plus the final windows
+        nadded = int(sum(extrap))
+        summary = str(nslits)+" orders for "+fdu.getFullId()+": "+str(len(traced))+" traced on the master flat"
+        if (nadded > 0):
+            summary += ", "+str(nadded)+" added by order_extrapolate"
+        summary += "; median residual "+formatNum(np.median(rmsList))+" px, widths "+formatNum(min([a+b for (a, b) in offsets]))+" - "+formatNum(max([a+b for (a, b) in offsets]))+" px; "+str(n_fallback)+" took their neighbors' shape."
+        print("findSlitletProcess::traceOrderCenters> "+summary)
+        self._log.writeLog(__name__, summary)
+        d0 = int(slitx[0])
+        finalWin = [(int(np.floor(yloMask[j,d0])), int(np.ceil(yhiMask[j,d0]))) for j in range(nslits)]
+        print("findSlitletProcess::traceOrderCenters> Final "+str(nslits)+" slitlets at "+str(d0)+": "+str(finalWin))
+        self._log.writeLog(__name__, "Final "+str(nslits)+" slitlets at "+str(d0)+": "+str(finalWin))
 
         if (self._fdb.getGPUMode()):
             slitmask = createSlitmask(flatData.shape, yhiMask, yloMask, nslits, horizontal = horizontal)
