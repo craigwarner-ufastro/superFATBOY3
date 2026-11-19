@@ -73,6 +73,14 @@ pass and fit functions in `docs/processes/spectroscopy.md`.
 - **v2.5.10**: log says "Found 78 slitlets in the master flat" then "94 orders ...: 78 traced, 16 added" + final windows (Craig missed the added
   16). The runs came from `xml/claude_expert_{gpu,cpu}.xml` (Craig later pointed the gpu copy at `-gpu2`). Resuming from on-disk
   `biasSubtracted/` files gives a different master flat (bs files differ from raw - mbias by <= 0.41 ADU; open).
+- **Frank's answers (2026-11-19)**: FIBER = calibration-lamp slide (irrelevant for stars). **No iodine in starlight**: iodine cell only for
+  TIO frames; `IODINE-C = IN` header is misleading - tested: TIO/TUNG I2 template vs summed solar, zero-lag cc <= 0.08 vs 0.6-0.78 injected
+  (`/nvme/cwarner/claude/scratch/expert/iodine/i2test.py`). So RVs = ThAr-referenced (bracketing THAR, CCF/template); wavecal is the critical
+  path. THAR = working lamp, THAR_REF = rarely used check lamp -> calibrate from THAR; ~20 red orders need another anchor. Slicer = pyramid
+  of one 80 um fiber (Bo Zhao), tilt <= 0.2 px. Linear to 60000 ADU. Don't chase blue flats. Site: Mt. Lemmon 32.4420 N, 110.7890 W, 2791 m.
+  Star lists `/net/flash/data/cwarner/EXPERT/FileList-STARs-58000.txt` (+ HD30652, HD87901; columns file exptype object exptime fiber
+  pmtavg pmtmax imgavg; dirs `58xxx/et1/` = MJD, not copied here). 2019-11-02 was a bad night: HD10476 PMT 94-158 Oct 17-Nov 1, 8-12 from
+  Nov 2. Best: HD10700 (tau Ceti) PMT ~800 on 2019-10-07/10/11 (MJD 58763/58766/58767); 2019-11-01 (58788) HD10476 PMT 113.
 
 ## RHO, FISICA, CIRCE, F2 2017, FourStar, FIRE; GPU pysurfit, triangles chaining, paging fix (2026-10-05/06, v2.4.21-2.4.31)
 
