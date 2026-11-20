@@ -97,7 +97,11 @@ pass and fit functions in `docs/processes/spectroscopy.md`.
   no THAR lines; solar - ThAr there -0.3 to -0.45 px (extrapolated). `drift.py`: all 23 THAR frames of 11-01 within +/-0.003 px
   (~3 m/s) over 23 h. **All 4 nights x 2 modes ran clean** (no errors, 94 orders each, GPU 32-57 min, CPU 71-90 min); every non-noisemap
   FITS byte-identical GPU vs CPU on 10-07/10-10/10-11/11-01 (noisemaps median 3e-7, a few saturated pixels to 5%; scripts `nights/cmpgc{,2}.py`).
-  wcfinal on 10-07 thar_1258: 2327 lines, 0.060 px; 10-07 vs 11-01 solutions agree within 0.01 px (<= 11 m/s) at mid-order. Write-up with figures (`wc2d/figs_wc.py`) in the report artifact. Next: per-order guesses from this solution into wc_expert_ehr.xml (or a 2-D echelle mode in wavelengthCalibrate).
+  wcfinal on 10-07 thar_1258: 2327 lines, 0.060 px; 10-07 vs 11-01 solutions agree within 0.01 px (<= 11 m/s) at mid-order. Write-up with figures (`wc2d/figs_wc.py`) in the report artifact. **Rectify reuse (2026-11-20)**: every object traced the same bs_tung14 -> 19 byte-identical
+  xtrans_rect files (most of the 32 min). Stars vs tung14 (8-21 h apart): rigid +0.08-0.11 px in x, <= 0.03 px change along y; solar +0.015;
+  nights differ 0.04-0.09 px in-order except k<=5 (tung14 has no signal, whole_chip extrapolates, 1-3 px). `<calib name="xtrans_rect_file">`
+  (as SINFONI) skips the trace. Unmatched ThAr peaks (1080): 75% recur on 10-07 within 0.15 px, 733 have no list line within 2 px
+  -> missing lines (scripts `rectstab/cen.py`). Next: per-order guesses from this solution into wc_expert_ehr.xml (or a 2-D echelle mode in wavelengthCalibrate).
 
 ## RHO, FISICA, CIRCE, F2 2017, FourStar, FIRE; GPU pysurfit, triangles chaining, paging fix (2026-10-05/06, v2.4.21-2.4.31)
 
