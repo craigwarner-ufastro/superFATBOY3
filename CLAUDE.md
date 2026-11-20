@@ -95,7 +95,9 @@ pass and fit functions in `docs/processes/spectroscopy.md`.
   `wcfinal.py` then matches THAR peaks to ThAr_EXPERT.dat with shrinking tolerance: m*lambda = sum c_ij u^i n^j (u = (y-2048)/2048,
   n = (m-107)/40, deg 6,5): **2299 lines, 77 orders, rms 0.058 px (~60 m/s per line), 75% of peaks identified**. Red orders (k>75) have
   no THAR lines; solar - ThAr there -0.3 to -0.45 px (extrapolated). `drift.py`: all 23 THAR frames of 11-01 within +/-0.003 px
-  (~3 m/s) over 23 h. Next: per-order guesses from this solution into wc_expert_ehr.xml (or a 2-D echelle mode in wavelengthCalibrate).
+  (~3 m/s) over 23 h. **All 4 nights x 2 modes ran clean** (no errors, 94 orders each, GPU 32-57 min, CPU 71-90 min); every non-noisemap
+  FITS byte-identical GPU vs CPU on 10-07/10-10/10-11/11-01 (noisemaps median 3e-7, a few saturated pixels to 5%; scripts `nights/cmpgc{,2}.py`).
+  wcfinal on 10-07 thar_1258: 2327 lines, 0.060 px; 10-07 vs 11-01 solutions agree within 0.01 px (<= 11 m/s) at mid-order. Next: per-order guesses from this solution into wc_expert_ehr.xml (or a 2-D echelle mode in wavelengthCalibrate).
 
 ## RHO, FISICA, CIRCE, F2 2017, FourStar, FIRE; GPU pysurfit, triangles chaining, paging fix (2026-10-05/06, v2.4.21-2.4.31)
 
