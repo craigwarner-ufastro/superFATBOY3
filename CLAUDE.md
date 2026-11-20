@@ -90,14 +90,14 @@ pass and fit functions in `docs/processes/spectroscopy.md`.
   tau Ceti 10-11 85x HD10476 on 11-02; HD10476 on 11-01 17x 11-02. `snr.py` there = per-star S/N table. `expert-2019-10-11-{gpu,cpu}-nothar` =
   first 10-11 runs before the THAR objects were added.
 - **ThAr wavelength solution WORKS offline** (`/nvme/cwarner/claude/scratch/expert/wc2d/`): the solar-derived guess (`wc_expert_ehr.xml`,
-  quadratic in y from 3 pieces/order) is off by 30-45 px at the order ends (1-2.5% scale error + curvature) - that, not the line list,
+  quadratic in y from 3 pieces/order) is off by 60-150 px at the low-y order ends and 20-40 px at high y (vs the final ThAr fit; 1-2.5% scale error + curvature) - that, not the line list,
   is why every ThAr match failed. `solarcal2.py` (solar vs Kurucz in 16 pieces/order grown out from the center) -> 2-D fit 0.55 px;
   `wcfinal.py` then matches THAR peaks to ThAr_EXPERT.dat with shrinking tolerance: m*lambda = sum c_ij u^i n^j (u = (y-2048)/2048,
   n = (m-107)/40, deg 6,5): **2299 lines, 77 orders, rms 0.058 px (~60 m/s per line), 75% of peaks identified**. Red orders (k>75) have
   no THAR lines; solar - ThAr there -0.3 to -0.45 px (extrapolated). `drift.py`: all 23 THAR frames of 11-01 within +/-0.003 px
   (~3 m/s) over 23 h. **All 4 nights x 2 modes ran clean** (no errors, 94 orders each, GPU 32-57 min, CPU 71-90 min); every non-noisemap
   FITS byte-identical GPU vs CPU on 10-07/10-10/10-11/11-01 (noisemaps median 3e-7, a few saturated pixels to 5%; scripts `nights/cmpgc{,2}.py`).
-  wcfinal on 10-07 thar_1258: 2327 lines, 0.060 px; 10-07 vs 11-01 solutions agree within 0.01 px (<= 11 m/s) at mid-order. Next: per-order guesses from this solution into wc_expert_ehr.xml (or a 2-D echelle mode in wavelengthCalibrate).
+  wcfinal on 10-07 thar_1258: 2327 lines, 0.060 px; 10-07 vs 11-01 solutions agree within 0.01 px (<= 11 m/s) at mid-order. Write-up with figures (`wc2d/figs_wc.py`) in the report artifact. Next: per-order guesses from this solution into wc_expert_ehr.xml (or a 2-D echelle mode in wavelengthCalibrate).
 
 ## RHO, FISICA, CIRCE, F2 2017, FourStar, FIRE; GPU pysurfit, triangles chaining, paging fix (2026-10-05/06, v2.4.21-2.4.31)
 
