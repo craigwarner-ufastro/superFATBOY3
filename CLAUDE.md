@@ -113,6 +113,15 @@ pass and fit functions in `docs/processes/spectroscopy.md`.
   lights all 94 orders and equals THAR to +0.01 px. 10-07 WC rerun: 94/94 orders, 93 excellent, 0.066 px; end-to-end on the extracted
   THAR 1258 with header PCFs: +0.008 px, 0.068 px. The solution is computed once from the master arclamp and applied to all objects -
   per-star bracketing THAR (drift, ~3 m/s here) is not done yet. Bench scripts `/nvme/cwarner/claude/scratch/expert/ech2d/`.
+- **v2.5.12 (2026-11-21)**: `wavecal_drift_arcs` = object names of the THAR blocks: frames of those objects are run through prevProc
+  (recursivelyExecute) from inside WC if needed, each refit as a (0,0) correction to the master 2-D solution (`echelleDriftSolution`,
+  `measureArcDrift`), other frames interpolated in FCJD between the arc objects before/after (block medians); applied in
+  `applyWavelengthCalibration(drift=...)` (first object: wavelengthCalibrate, then apply again). **Arc cuts must be the MEAN across the
+  order** (`wavecal_drift_cut`): with the median, THAR lines centroid 0.005 px differently (line tilt x uneven slice illumination) and the
+  correction overshot (extracted THAR +0.010 -> -0.006 px; with mean -> -0.002 +/- 0.001). 10-07: THAR - THAR_REF master -0.012 px,
+  drift 0.003 px/night, leave-one-block-out 0.001 px; GPU == CPU (365 files, noisemaps only differ). Tests `expert-2019-10-07-{gpu,cpu}-drift`,
+  scripts `/nvme/cwarner/claude/scratch/expert/drift2d/`. RV roadmap (6 phases) is in the report artifact; open decisions: RV code in
+  superFATBOY vs separate, rectify line-tilt removal, which nights to copy next.
 
 ## RHO, FISICA, CIRCE, F2 2017, FourStar, FIRE; GPU pysurfit, triangles chaining, paging fix (2026-10-05/06, v2.4.21-2.4.31)
 

@@ -222,3 +222,16 @@ def orderPolynomial(ref, coeffs, m):
     out[:len(py)] = py
     return out
 #end orderPolynomial
+
+## Median shift in px of solution coeffs1 relative to coeffs0 (same reference geometry) over a grid of pixels along
+## the dispersion and the orders of slitlets 0..nslits-1: (lambda1 - lambda0)/dispersion0
+def medianShift(ref, coeffs0, coeffs1, nslits, npix=None):
+    if (npix is None):
+        npix = 2*ref['y_center']
+    yy = np.linspace(0.05*npix, 0.95*npix, 19)
+    ms = orderNumber(ref, np.arange(nslits)).astype(np.float64)
+    (Y, M) = np.meshgrid(yy, ms)
+    (l0, d0) = evaluate(ref, coeffs0, Y.ravel(), M.ravel())
+    (l1, d1) = evaluate(ref, coeffs1, Y.ravel(), M.ravel())
+    return float(np.median((l1-l0)/d0))
+#end medianShift

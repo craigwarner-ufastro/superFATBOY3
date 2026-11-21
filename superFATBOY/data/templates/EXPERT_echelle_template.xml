@@ -146,6 +146,9 @@
     <option name="wavelength_calibration_file" value="wc_expert_ehr.xml"/>
     <option name="wavecal_echelle_2d" value="yes"/>
     <option name="wavecal_echelle_reference" value="wc_expert_ehr_2d.dat"/>
+    <!-- Drift through the night (v2.5.12): name the objects holding the THAR blocks (add them as objects like the stars, e.g.
+         <object type="object" name="thar_0043">), and each frame gets the master solution corrected by the blocks before and after it.
+    <option name="wavecal_drift_arcs" value="thar_0043,thar_0657,thar_1258,thar_2244"/> -->
     <option name="resample_to_common_scale" value="no"/>
     <option name="write_calib_output" value="yes"/>
     <option name="write_output" value="yes"/>

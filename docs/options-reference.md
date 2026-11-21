@@ -2,7 +2,7 @@
 
 *[Docs home](README.md)*
 
-**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.11.
+**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.12.
 Run `superFatboy3.py -list` yourself for the live list, or regenerate this file with
 `python3 docs/gen_options_reference.py`. For prose descriptions of what each process does, see the
 [process guide](processes/README.md).
@@ -972,6 +972,11 @@ Set in the `<parameters>` section of the XML file with `<param name="..." value=
 | `use_arclamps` | `no` | no = use master "clean sky", yes = use master arclamp |
 | `use_initial_guess_on_fail` | `no` | Use the initial guess to the wavelength solution if a solution cannot be found. |
 | `wavecal_blind_scale_range` | `0.5,2` | Range of scales searched by the pattern and blind fallbacks, as factors of wavelength_scale_guess |
+| `wavecal_drift_arcs` | `None` | wavecal_echelle_2d: comma-separated names of the objects whose frames are arcs taken through the night (e.g. thar_0043,thar_0657,...).  Each arc frame gets the master 2-D solution refit with a low-order correction (wavecal_drift_degree); every other frame gets that correction interpolated linearly in time between the arc objects before and after it.  Default None = no drift correction. |
+| `wavecal_drift_cut` | `mean` | wavecal_drift_arcs: how each order of an arc frame is collapsed to a cut, mean \| median across the order.  mean measures the lines as a summed extraction does (EXPERT lines tilt across the fiber slices: the median moves THAR lines by 0.005 px). |
+| `wavecal_drift_degree` | `0,0` | wavecal_drift_arcs: degree (along the dispersion, in order number) of the drift correction fitted to each arc frame.  0,0 = a constant in m*lambda (about a uniform shift in pixels). |
+| `wavecal_drift_shift_range` | `2` | wavecal_drift_arcs: shift search range (px) of an arc frame from the master solution |
+| `wavecal_drift_time_keyword` | `FCJD,MJD-OBS,JD` | wavecal_drift_arcs: header keywords for the time of a frame, the first one found in the frame and all the arc frames is used (FCJD = EXPERT flux-weighted mid-exposure JD) |
 | `wavecal_echelle_2d` | `no` | yes = echelle data, one slitlet per order (calibrate_slitlets_individually = yes): fit one 2-D solution m*lambda = sum c_ij u^i n^j to the arc lines of ALL orders at once, starting from the stored wavecal_echelle_reference (shift search, then shrinking-tolerance line matching).  Orders with few lines get their solution from the other orders.  If the fit fails the quality gate (wavecal_echelle_min_fraction, wavecal_echelle_max_rms), the orders are calibrated one by one as with no.  Writes wavelengthCalibrated/echelle2d_<arc>.dat, usable as a reference for later nights. |
 | `wavecal_echelle_correction_degree` | `2,1` | wavecal_echelle_fit = correction: degree of the correction along the dispersion, across orders. |
 | `wavecal_echelle_fit` | `correction` | wavecal_echelle_2d: correction = fit a low-order correction (wavecal_echelle_correction_degree) to the reference, so orders without arc lines (e.g. EXPERT THAR in the 19 reddest orders) keep the reference shape (0.1 px there vs up to 3 px for a full fit); full = refit every coefficient (for an arc that lights every order, e.g. to make a new reference). |

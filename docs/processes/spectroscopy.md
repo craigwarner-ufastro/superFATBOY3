@@ -727,6 +727,37 @@ bootstrap is needed only once per instrument setup; the stored reference was fit
 | `wavecal_echelle_min_fraction`, `wavecal_echelle_max_rms` | `0.4`, `0.2` | Quality gate: fraction of peaks used, robust rms (px) |
 | `wavecal_echelle_min_order_lines` | `5` | Orders with fewer own lines are graded marginal at best |
 
+#### Drift through the night: bracketing arcs (`wavecal_drift_arcs`, v2.5.12)
+
+The 2-D solution comes from the master arclamp and is the same for every frame. With `wavecal_drift_arcs` set to the names of the
+objects that hold arcs taken through the night (EXPERT: the THAR blocks, `thar_0043,thar_0657,thar_1258,thar_2244`), each frame
+instead gets the master solution corrected for the drift at the time it was taken:
+
+1. Every frame of those objects is run through the processes before wavelengthCalibrate if it has not been yet (as calibration
+   frames are), collapsed to one cut per order (`wavecal_drift_cut`, `mean` by default) and refit with only a low-order correction to
+   the master 2-D solution (`wavecal_drift_degree`, `0,0` = a constant in m*lambda, about a uniform pixel shift), tolerances
+   0.4 and 0.3 px, the same quality gate as the master fit. Each arc frame is calibrated with its own fit.
+2. Every other frame gets the correction interpolated linearly in time between the arc objects before and after it (each the median of
+   its frames' corrections). A frame before the first or after the last arc object takes the nearest one (warning). The time is the
+   first of `wavecal_drift_time_keyword` (`FCJD,MJD-OBS,JD`) present in the frame and in every arc frame.
+3. Header keywords: `WCDRIFT` (median shift from the master solution, px), `WCDRARC1`/`WCDRARC2` (the arc objects), `WCDRWT2` (weight
+   of the second), `WCDRTKEY` (time keyword). The log has one line per arc frame and per corrected frame.
+
+Why `mean`: EXPERT lines tilt by 0.1-0.2 px across the four fiber slices of an order and the lamps light the slices differently, so
+a median across the order centroids THAR lines 0.005 px away from where the summed extraction sees them. Measured on 2019-10-07
+(23 THAR frames in 4 blocks, 22 star and solar frames): THAR sits 0.012 px from the THAR_REF master and drifts 0.003 px through the
+night; on the extracted THAR spectra the header solutions go from +0.010 px (master for every frame) to -0.002 +/- 0.001 px. Leaving
+one block out, interpolating between its neighbours predicts it to 0.001 px (about 1 m/s); frame-to-frame scatter within a block is
+0.0013 px.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `wavecal_drift_arcs` | `None` | Objects whose frames are arcs through the night; `None` = no drift correction |
+| `wavecal_drift_degree` | `0,0` | Degree of the drift correction (along the dispersion, across orders) |
+| `wavecal_drift_cut` | `mean` | `mean` or `median` across the order for the arc cuts |
+| `wavecal_drift_shift_range` | `2` | Shift search range (px) for an arc frame |
+| `wavecal_drift_time_keyword` | `FCJD,MJD-OBS,JD` | Time keywords, first one present in all frames |
+
 ## resample
 
 Resamples a wavelength-calibrated frame (and optionally its slitmask, master arclamp and clean sky) onto a linear wavelength scale, with flux in `counts` or counts per second (`output_units = cps`, the default).
