@@ -2,7 +2,7 @@
 
 *[Docs home](README.md)*
 
-**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.9.
+**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.11.
 Run `superFatboy3.py -list` yourself for the live list, or regenerate this file with
 `python3 docs/gen_options_reference.py`. For prose descriptions of what each process does, see the
 [process guide](processes/README.md).
@@ -657,6 +657,7 @@ Set in the `<parameters>` section of the XML file with `<param name="..." value=
 | `min_sky_threshold` | `2.5` | Minimum sigma threshold compared to noise for sky/lamp line to be detected |
 | `min_threshold` | `5` | Minimum sigma threshold compared to noise for continuum to be detected |
 | `mos_continua_frames` | `None` | FITS file or ASCII list of FITS files to use to trace out continua |
+| `mos_continua_frames_reuse` | `yes` | yes \| no.  yes = trace the mos_continua_frames calib once and reuse the continuum transformation for every other object with the same frames and slitmask. no = trace them again for every object (identical result, slower). |
 | `mos_continuum_boundary_size` | `50` | MOS only! Step size in pixels for boundary at edges to not attempt to trace continua. Default: 50 |
 | `mos_continuum_step_size` | `5` | MOS only! Step size in pixels for tracing MOS continua within each slitlet. Default: 5 |
 | `mos_double_subtract_continua` | `yes` | Set to yes if input data has been sky subtracted. It will double subtract data before tracing out continua	to increase S/N ratio. |
@@ -971,6 +972,17 @@ Set in the `<parameters>` section of the XML file with `<param name="..." value=
 | `use_arclamps` | `no` | no = use master "clean sky", yes = use master arclamp |
 | `use_initial_guess_on_fail` | `no` | Use the initial guess to the wavelength solution if a solution cannot be found. |
 | `wavecal_blind_scale_range` | `0.5,2` | Range of scales searched by the pattern and blind fallbacks, as factors of wavelength_scale_guess |
+| `wavecal_echelle_2d` | `no` | yes = echelle data, one slitlet per order (calibrate_slitlets_individually = yes): fit one 2-D solution m*lambda = sum c_ij u^i n^j to the arc lines of ALL orders at once, starting from the stored wavecal_echelle_reference (shift search, then shrinking-tolerance line matching).  Orders with few lines get their solution from the other orders.  If the fit fails the quality gate (wavecal_echelle_min_fraction, wavecal_echelle_max_rms), the orders are calibrated one by one as with no.  Writes wavelengthCalibrated/echelle2d_<arc>.dat, usable as a reference for later nights. |
+| `wavecal_echelle_correction_degree` | `2,1` | wavecal_echelle_fit = correction: degree of the correction along the dispersion, across orders. |
+| `wavecal_echelle_fit` | `correction` | wavecal_echelle_2d: correction = fit a low-order correction (wavecal_echelle_correction_degree) to the reference, so orders without arc lines (e.g. EXPERT THAR in the 19 reddest orders) keep the reference shape (0.1 px there vs up to 3 px for a full fit); full = refit every coefficient (for an arc that lights every order, e.g. to make a new reference). |
+| `wavecal_echelle_max_rms` | `0.2` | wavecal_echelle_2d quality gate: robust rms of the fit at most this many pixels. |
+| `wavecal_echelle_min_fraction` | `0.4` | wavecal_echelle_2d quality gate: at least this fraction of the arc peaks used in the fit. |
+| `wavecal_echelle_min_order_lines` | `5` | wavecal_echelle_2d: an order with fewer lines than this is graded marginal at best (its solution comes from the other orders), poor if a full fit extrapolates to it. |
+| `wavecal_echelle_order_offsets` | `3` | wavecal_echelle_2d: also try order numbers offset by up to this many orders (findSlitlets found more or fewer orders at the ends than for the reference). |
+| `wavecal_echelle_peak_sigma` | `8` | wavecal_echelle_2d: arc peaks are local maxima above this many (robust) sigma over a 51-px running median. |
+| `wavecal_echelle_reference` | `None` | wavecal_echelle_2d: the reference 2-D solution (a file in data/config or a path), e.g. wc_expert_ehr_2d.dat.  It also defines the order numbers: m = order_zero + order_sign*slitlet. |
+| `wavecal_echelle_shift_range` | `20` | wavecal_echelle_2d: search +/- this many pixels along the dispersion for the shift of the arc from the reference. |
+| `wavecal_echelle_tolerances` | `1.0,0.6,0.4,0.4` | wavecal_echelle_2d: matching tolerance (px) of each round; every round refits and clips at 3 sigma (robust). |
 | `wavecal_fallback` | `learned,neighbor,trend,pattern,blind` | If the 3 brightest lines cannot be matched with wavelength_scale_guess and min/max_wavelength (or the solution is graded wavecal_retry_grade or worse), try these guesses, in order (comma-separated, or none).  Each uses line intensities measured in the calibrated slitlets when there are any.  learned = the configured guess with those measured intensities; neighbor = the solution of a calibrated slitlet covering the same range, shifted by cross-correlating the 1-d cuts; trend = predicted from the calibrated slitlets on either side (orders, e.g. MIRADAS); pattern = matching the spacing ratios of neighboring bright lines (no intensities); blind = cross-correlation over scales and zero points; vote = the line-identification vote (see wavecal_initial_method).  A solution from a fallback is kept only if graded satisfactory or better with enough lines. |
 | `wavecal_initial_method` | `guess` | How the first solution of each slitlet is found.  guess = the configured guess (wavelength_scale_guess, min/max_wavelength) and the 3 brightest lines matched against the line-list template; vote = the line-identification vote (no reliable scale or line intensities needed; see wavecal_vote_*), then the configured guess judged like a fallback, then the wavecal_fallback methods. |
 | `wavecal_max_scale_deviation` | `0.5` | A solution found with the configured guess whose mean dispersion differs from the guess by more than this fraction is rejected (and the wavecal_fallback guesses tried) - it matched the wrong lines.  0 = no check. |

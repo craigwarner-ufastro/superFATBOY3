@@ -101,7 +101,18 @@ pass and fit functions in `docs/processes/spectroscopy.md`.
   xtrans_rect files (most of the 32 min). Stars vs tung14 (8-21 h apart): rigid +0.08-0.11 px in x, <= 0.03 px change along y; solar +0.015;
   nights differ 0.04-0.09 px in-order except k<=5 (tung14 has no signal, whole_chip extrapolates, 1-3 px). `<calib name="xtrans_rect_file">`
   (as SINFONI) skips the trace. Unmatched ThAr peaks (1080): 75% recur on 10-07 within 0.15 px, 733 have no list line within 2 px
-  -> missing lines (scripts `rectstab/cen.py`). Next: per-order guesses from this solution into wc_expert_ehr.xml (or a 2-D echelle mode in wavelengthCalibrate).
+  -> missing lines (scripts `rectstab/cen.py`).
+- **v2.5.11 (2026-11-21)**: (1) rectify `mos_continua_frames_reuse` (default yes): mos_continua_frames traced once, transform tagged with
+  frames + slitmask fullId and found by `findContinuaFramesTransform` (getCalibs step 4) - 10-11 GPU 45 -> 22.5 min, 777/777 files
+  byte-identical (only the 22 duplicate xtrans_rect_<obj>.fits gone). (2) `ThAr_EXPERT.dat` +212 lab-identified lines (Redman+2014
+  VizieR J/ApJS/211/4 via vizier.cfa.harvard.edu - its table6 "nm" column is really Angstrom, use 1e8/Rsigma; NIST via makeLineList.py);
+  scripts `/nvme/cwarner/claude/scratch/expert/linelist/{lablookup,buildlist}.py`. (3) **`wavecal_echelle_2d`** (module
+  `superFATBOY/echelleWavecal.py`, method `echelle2DCalibrate`; slitlet loop takes `echelleCands[j]` as `cand`, per-order power series
+  degree 6 in y): reference `data/config/wc_expert_ehr_2d.dat` (joint THAR+THAR_REF fit of 4 nights). Default fit = reference +
+  (2,1) correction: a full fit on THAR extrapolates up to 3 px into the 19 unlit red orders. THAR_REF (the master arclamp in these XMLs)
+  lights all 94 orders and equals THAR to +0.01 px. 10-07 WC rerun: 94/94 orders, 93 excellent, 0.066 px; end-to-end on the extracted
+  THAR 1258 with header PCFs: +0.008 px, 0.068 px. The solution is computed once from the master arclamp and applied to all objects -
+  per-star bracketing THAR (drift, ~3 m/s here) is not done yet. Bench scripts `/nvme/cwarner/claude/scratch/expert/ech2d/`.
 
 ## RHO, FISICA, CIRCE, F2 2017, FourStar, FIRE; GPU pysurfit, triangles chaining, paging fix (2026-10-05/06, v2.4.21-2.4.31)
 

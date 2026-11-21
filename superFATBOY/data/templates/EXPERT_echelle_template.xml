@@ -2,8 +2,8 @@
 <fatboy>
 <!-- EXPERT3 (EXoPlanet TRacker, UF's Dharma 50" telescope, Mt. Lemmon) cross-dispersed optical echelle, EHR mode (R ~ 80,000 measured from ThAr
      line widths, ~4 px FWHM).  Verified in GPU and CPU mode THROUGH EXTRACTION on the 2019-11-02 data (bias, 14 s tungsten flats, THAR_REF arcs,
-     twilight sky and stars): 94 orders traced (v2.5.9), flat-fielded, rectified and extracted.  Wavelength calibration is NOT yet working: see the commented
-     block at the end of <processes>.
+     twilight sky and stars): 94 orders traced (v2.5.9), flat-fielded, rectified and extracted; wavelength calibration with the 2-D echelle solution
+     (v2.5.11, verified GPU + CPU on 2019-10-07: 94/94 orders, 0.066 px).
 
      Setup specifics:
        * Files are fpacked (EXPERT3.<UT timestamp>.fits.fz, image in extension 1, PMT exposure-meter counts in extension 2).  Select frames with
@@ -47,7 +47,7 @@
       <property name="specmode" value="mos"/>
       <property name="dispersion" value="vertical"/>
     </calib>
-    <!-- THAR_REF lights all 93 orders (THAR has no lines in the ~20 reddest) -->
+    <!-- THAR_REF lights all 94 orders (THAR has no lines in the 19 reddest); it is the master arclamp for wavelengthCalibrate -->
     <calib name="thar_ref" type="arclamp" prefix="EXPERT3.">
       <timestamp start="2019-11-02T22:19:00" stop="2019-11-02T22:40:00" format="%Y-%m-%dT%H:%M:%S"/>
       <property name="specmode" value="mos"/>
@@ -115,7 +115,8 @@
     <!-- one continuum per order cannot constrain a per-order surface: fit one surface to all order traces -->
     <option name="mos_mode" value="whole_chip"/>
     <!-- the stars are too faint to trace: trace the order curvature on a bias-subtracted tungsten frame -->
-    <!-- this file is written by biasSubtract (write_output = yes) earlier in the same run -->
+    <!-- this file is written by biasSubtract (write_output = yes) earlier in the same run; it is traced for the first object and the
+         transformation reused for the others (mos_continua_frames_reuse = yes, v2.5.11) -->
     <calib name="mos_continua_frames" value="/path/to/output/biasSubtracted/bs_tung14.000001.fits"/>
     <option name="max_continua_per_slit" value="1"/>
     <option name="mos_fit_order" value="4"/>
@@ -133,27 +134,24 @@
     <option name="write_plots" value="yes"/>
   </process>
 
-  <!-- Wavelength calibration is NOT yet working for EXPERT (see CHANGELOG / docs/instruments.md).  The per-order guesses
-       (data/config/wc_expert_ehr.xml, from the solar spectrum, ~3 px at the order centers) identify the ThAr lines (5-14 central
-       matches per order vs ~1 by chance), but only ~30% of the detected ThAr peaks have an unblended counterpart in ThAr_EXPERT.dat
-       within 0.4 px, and neither the 3-brightest-lines match nor the line vote finds a solution.  The arc is also offset from the
-       solar guesses by -3 to -13 px (THAR_REF fiber vs sky fiber, or a guess error in the red).
+  <!-- 2-D echelle wavelength solution (v2.5.11): one fit m*lambda(y, m) to the arc lines of all orders, starting from the stored
+       reference wc_expert_ehr_2d.dat (THAR + THAR_REF of 4 nights in 2019, 0.06 px).  The master arclamp is the THAR_REF calib above,
+       which lights all 94 orders (THAR: none in the 19 reddest); the solution is computed once and applied to every object.
+       THAR and THAR_REF give the same solution to 0.01 px.  wc_expert_ehr.xml only sets the per-order wavelength ranges of the
+       template plots. -->
   <process name="wavelengthCalibrate">
     <option name="calibrate_slitlets_individually" value="yes"/>
     <option name="use_arclamps" value="yes"/>
     <option name="line_list" value="ThAr_EXPERT.dat"/>
     <option name="wavelength_calibration_file" value="wc_expert_ehr.xml"/>
-    <option name="fit_order" value="3"/>
-    <option name="wavecal_initial_method" value="vote"/>
-    <option name="wavecal_vote_scale_range" value="0.97,1.03"/>
-    <option name="wavecal_fallback" value="learned,neighbor,trend"/>
+    <option name="wavecal_echelle_2d" value="yes"/>
+    <option name="wavecal_echelle_reference" value="wc_expert_ehr_2d.dat"/>
     <option name="resample_to_common_scale" value="no"/>
     <option name="write_calib_output" value="yes"/>
     <option name="write_output" value="yes"/>
     <option name="write_noisemaps" value="yes"/>
     <option name="write_plots" value="yes"/>
   </process>
-  -->
 
   <process name="extractSpectra">
     <option name="extract_method" value="full"/>

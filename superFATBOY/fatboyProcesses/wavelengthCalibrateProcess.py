@@ -4,6 +4,7 @@ from superFATBOY.fatboyLog import fatboyLog
 from superFATBOY.fatboyProcess import fatboyProcess
 from superFATBOY.datatypeExtensions.fatboySpecCalib import fatboySpecCalib
 from superFATBOY import gpu_drihizzle, drihizzle
+from superFATBOY import echelleWavecal
 import numpy as np
 import math
 import traceback
@@ -2766,6 +2767,145 @@ class wavelengthCalibrateProcess(fatboyProcess):
         f.close()
     #end writeMeasuredLines
 
+    #wavecal_echelle_2d = yes: one 2-D solution m*lambda(y, m) for all orders, starting from a stored reference
+    #(echelleWavecal.py).  Returns {slitlet index: candidate solution in the format of solveFromMatch, as a power
+    #series in pixel y} for every slitlet, or None if the 2-D fit fails or does not pass the quality gate (the
+    #slitlets are then calibrated one by one as before).
+    def echelle2DCalibrate(self, fdu, skyFDU, slitmask, nslits, ylos, yhis, doIndividualSlitlets, line_list):
+        tag = fdu.getTag()
+        if (slitmask is None or not doIndividualSlitlets or nslits < 2):
+            print("wavelengthCalibrateProcess::echelle2DCalibrate> ERROR: wavecal_echelle_2d needs MOS data with calibrate_slitlets_individually = yes (one slitlet per order) for "+fdu.getFullId()+"!  Calibrating the orders one by one.")
+            self._log.writeLog(__name__, "wavecal_echelle_2d needs MOS data with calibrate_slitlets_individually = yes (one slitlet per order) for "+fdu.getFullId()+"!  Calibrating the orders one by one.", type=fatboyLog.ERROR)
+            return None
+        refFile = self.getOption("wavecal_echelle_reference", tag)
+        if (refFile is not None and not os.access(refFile, os.F_OK) and os.access(self._datadir+"/config/"+refFile, os.F_OK)):
+            refFile = self._datadir+"/config/"+refFile
+        try:
+            ref = echelleWavecal.readReferenceSolution(refFile)
+        except Exception as ex:
+            print("wavelengthCalibrateProcess::echelle2DCalibrate> ERROR: Could not read wavecal_echelle_reference "+str(refFile)+" ("+str(ex)+") for "+fdu.getFullId()+"!  Calibrating the orders one by one.")
+            self._log.writeLog(__name__, "Could not read wavecal_echelle_reference "+str(refFile)+" ("+str(ex)+") for "+fdu.getFullId()+"!  Calibrating the orders one by one.", type=fatboyLog.ERROR)
+            return None
+        if (line_list is None):
+            print("wavelengthCalibrateProcess::echelle2DCalibrate> ERROR: No line_list for "+fdu.getFullId()+"!  Calibrating the orders one by one.")
+            self._log.writeLog(__name__, "No line_list for "+fdu.getFullId()+"!  Calibrating the orders one by one.", type=fatboyLog.ERROR)
+            return None
+        (masterWave, masterFlux, masterFlag) = self.readLineList(line_list)
+        lineWave = np.sort(masterWave[masterFlag == 0])
+        fitMode = str(self.getOption("wavecal_echelle_fit", tag)).lower()
+        correction = None
+        if (fitMode == "correction"):
+            correction = tuple([int(x) for x in str(self.getOption("wavecal_echelle_correction_degree", tag)).split(",")])
+        tolerances = [float(x) for x in str(self.getOption("wavecal_echelle_tolerances", tag)).split(",")]
+        maxOffset = int(self.getOption("wavecal_echelle_order_offsets", tag))
+        shiftRange = float(self.getOption("wavecal_echelle_shift_range", tag))
+        peakSigma = float(self.getOption("wavecal_echelle_peak_sigma", tag))
+        minFraction = float(self.getOption("wavecal_echelle_min_fraction", tag))
+        maxRms = float(self.getOption("wavecal_echelle_max_rms", tag))
+        minOrderLines = int(self.getOption("wavecal_echelle_min_order_lines", tag))
+
+        #One cut per order: the median across the order (slitmask == slitlet) at each pixel along the dispersion
+        data = skyFDU.getData(force_cpu=True)
+        sm = slitmask.getData(force_cpu=True)
+        if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
+            #make the dispersion run down the rows, as for vertical dispersion
+            data = data.transpose()
+            sm = sm.transpose()
+        peaks = []
+        cuts = []
+        for j in range(nslits):
+            lo = max(int(ylos[j]), 0)
+            hi = int(yhis[j])+1
+            msk = (sm[:,lo:hi] == j+1)
+            if (msk.sum() == 0):
+                peaks.append(None)
+                cuts.append(None)
+                continue
+            sub = np.where(msk, data[:,lo:hi], np.nan).astype(np.float64)
+            rows = msk.any(1)
+            cut = np.full(sub.shape[0], np.nan)
+            cut[rows] = np.nanmedian(sub[rows], 1)
+            cuts.append(cut)
+            peaks.append(echelleWavecal.findPeaks(cut, sigma=peakSigma))
+        npeaks = sum([len(p[0]) for p in peaks if p is not None])
+        print("wavelengthCalibrateProcess::echelle2DCalibrate> 2-D echelle solution for "+fdu.getFullId()+" from "+skyFDU.getFullId()+": "+str(npeaks)+" arc peaks in "+str(nslits)+" orders, reference "+refFile)
+        self._log.writeLog(__name__, "2-D echelle solution for "+fdu.getFullId()+" from "+skyFDU.getFullId()+": "+str(npeaks)+" arc peaks in "+str(nslits)+" orders, reference "+refFile)
+        result = echelleWavecal.solve(ref, peaks, lineWave, shiftRange=shiftRange, orderOffsets=list(range(-maxOffset, maxOffset+1)), tolerances=tolerances, correction=correction)
+        if (result is not None):
+            for msg in result["messages"]:
+                print("\t"+msg)
+                self._log.writeLog(__name__, msg, printCaller=False, tabLevel=1)
+        if (result is None or result["use"].sum() < minFraction*npeaks or result["rms"] > maxRms):
+            if (result is None):
+                why = "the fit failed"
+            else:
+                why = str(int(result["use"].sum()))+" of "+str(npeaks)+" peaks used (wavecal_echelle_min_fraction = "+str(minFraction)+"), robust rms "+formatNum(result["rms"])+" px (wavecal_echelle_max_rms = "+str(maxRms)+")"
+            print("wavelengthCalibrateProcess::echelle2DCalibrate> ERROR: 2-D echelle solution rejected for "+fdu.getFullId()+": "+why+".  Calibrating the orders one by one.")
+            self._log.writeLog(__name__, "2-D echelle solution rejected for "+fdu.getFullId()+": "+why+".  Calibrating the orders one by one.", type=fatboyLog.ERROR)
+            return None
+        self.reportLine(fdu, "2-D echelle wavelength solution: "+str(int(result["use"].sum()))+" lines in "+str(len(np.unique(result["slitlet"][result["use"]])))+" of "+str(nslits)+" orders, robust rms "+formatNum(result["rms"])+" px", status="ok")
+
+        #This night's solution in the reference format: a reference for later nights
+        outdir = str(self._fdb.getParam("outputdir", tag))
+        solref = dict(ref)
+        solref["coeffs"] = result["coeffs"]
+        solref["order_zero"] = ref["order_zero"]+result["order_offset"]
+        try:
+            echelleWavecal.writeReferenceSolution(outdir+"/wavelengthCalibrated/echelle2d_"+skyFDU._id+".dat", solref, ["2-D echelle solution from "+skyFDU.getFullId()+" (wavelengthCalibrate, reference "+refFile+"): "+str(int(result["use"].sum()))+" lines, robust rms "+formatNum(result["rms"])+" px"])
+        except Exception as ex:
+            print("wavelengthCalibrateProcess::echelle2DCalibrate> Warning: could not write the 2-D solution: "+str(ex))
+            self._log.writeLog(__name__, "could not write the 2-D solution: "+str(ex), type=fatboyLog.WARNING)
+
+        #Per-order candidates
+        cands = dict()
+        lastLit = -1
+        firstLit = nslits
+        for j in range(nslits):
+            if ((result["use"] & (result["slitlet"] == j)).sum() >= minOrderLines):
+                firstLit = min(firstLit, j)
+                lastLit = max(lastLit, j)
+        fit_order = ref["degree_y"]
+        gradeRank = {"excellent": 0, "good": 1, "satisfactory": 2, "marginal": 3, "poor": 4}
+        for j in range(nslits):
+            if (cuts[j] is None):
+                continue
+            m = float(echelleWavecal.orderNumber(ref, j, result["order_offset"]))
+            coeffs = echelleWavecal.orderPolynomial(ref, result["coeffs"], m)
+            b = result["use"] & (result["slitlet"] == j)
+            reflines = result["y"][b]
+            wlines = result["wave"][b]
+            npix = len(cuts[j])
+            xs = np.arange(npix, dtype=np.float64)
+            lineParams = []
+            obsSpec = np.zeros(npix)
+            for (yc, a) in zip(reflines, result["amp"][b]):
+                lp = np.array([a, yc, 1.7, 0.])
+                lineParams.append(lp)
+                obsSpec += gaussFunction(lp, xs)
+            residLines = polyFunction(coeffs, reflines, fit_order)-wlines
+            if (len(reflines) > 0):
+                (rmsWave, rmsPix, quality, coverage) = self.wavecalQuality(coeffs, fit_order, reflines, residLines, npix, fdu)
+            else:
+                (rmsWave, rmsPix, quality, coverage) = (0., 0., "marginal", 0.)
+            if (len(reflines) < minOrderLines):
+                #The solution comes from the other orders: at best marginal; poor if a full fit extrapolates to it
+                if (correction is not None):
+                    why = "the reference solution with this arc's low-order correction"
+                elif (j > lastLit or j < firstLit):
+                    why = "extrapolated from the 2-D fit of the other orders"
+                    quality = "poor"
+                else:
+                    why = "the 2-D fit of the neighboring orders"
+                if (gradeRank[quality] < gradeRank["marginal"]):
+                    quality = "marginal"
+                print("wavelengthCalibrateProcess::echelle2DCalibrate> Warning: order "+str(int(m))+" (slitlet "+str(j+1)+") has "+str(len(reflines))+" arc lines: its solution is "+why+" ("+quality+")")
+                self._log.writeLog(__name__, "order "+str(int(m))+" (slitlet "+str(j+1)+") has "+str(len(reflines))+" arc lines: its solution is "+why+" ("+quality+")", type=fatboyLog.WARNING)
+            #dispersion at the center of the cut
+            scale = float(np.polynomial.polynomial.polyval(npix/2., np.polynomial.polynomial.polyder(coeffs)))
+            cands[j] = {"reflines": reflines, "wlines": wlines, "lineParams": lineParams, "coeffs": coeffs, "native": None, "fit_order": fit_order, "residLines": residLines, "norig": int((result["slitlet"] == j).sum()), "obsSpec": obsSpec, "gaussWidth": 1.7, "fluxScale": 1.0, "scale": scale, "allReflines": reflines, "allWlines": wlines, "rmsWave": rmsWave, "rmsPix": rmsPix, "quality": quality, "coverage": coverage, "label": None, "method": "echelle_2d", "order": m}
+        return cands
+    #end echelle2DCalibrate
+
     def setDefaultOptions(self):
         self._options.setdefault('bright_line_searchbox_max', '-100')
         self._optioninfo.setdefault('bright_line_searchbox_max', 'Max pixel value of search box, negative notation allowed.')
@@ -2821,6 +2961,28 @@ class wavelengthCalibrateProcess(fatboyProcess):
         self._optioninfo.setdefault('wavelength_line_separation', 'The separation in pixels between line_1 and line_2,\nfor use in constructing "dummy" spectrum.')
         self._options.setdefault('wavelength_scale_guess', None)
         self._optioninfo.setdefault('wavelength_scale_guess', 'Initial guess of linear wavelength scale,\nfor use in constructing "dummy" spectrum.\nCan also be space delmited list of\npolynomail coefficients, starting with linear term.')
+        self._options.setdefault('wavecal_echelle_2d', 'no')
+        self._optioninfo.setdefault('wavecal_echelle_2d', 'yes = echelle data, one slitlet per order (calibrate_slitlets_individually = yes):\nfit one 2-D solution m*lambda = sum c_ij u^i n^j to the arc lines of ALL orders at once,\nstarting from the stored wavecal_echelle_reference (shift search, then shrinking-tolerance\nline matching).  Orders with few lines get their solution from the other orders.  If the fit\nfails the quality gate (wavecal_echelle_min_fraction, wavecal_echelle_max_rms), the orders are\ncalibrated one by one as with no.  Writes wavelengthCalibrated/echelle2d_<arc>.dat, usable as\na reference for later nights.')
+        self._options.setdefault('wavecal_echelle_reference', None)
+        self._optioninfo.setdefault('wavecal_echelle_reference', 'wavecal_echelle_2d: the reference 2-D solution (a file in data/config or a path), e.g.\nwc_expert_ehr_2d.dat.  It also defines the order numbers: m = order_zero + order_sign*slitlet.')
+        self._options.setdefault('wavecal_echelle_fit', 'correction')
+        self._optioninfo.setdefault('wavecal_echelle_fit', 'wavecal_echelle_2d: correction = fit a low-order correction (wavecal_echelle_correction_degree)\nto the reference, so orders without arc lines (e.g. EXPERT THAR in the 19 reddest orders) keep\nthe reference shape (0.1 px there vs up to 3 px for a full fit); full = refit every coefficient\n(for an arc that lights every order, e.g. to make a new reference).')
+        self._options.setdefault('wavecal_echelle_correction_degree', '2,1')
+        self._optioninfo.setdefault('wavecal_echelle_correction_degree', 'wavecal_echelle_fit = correction: degree of the correction along the dispersion, across orders.')
+        self._options.setdefault('wavecal_echelle_tolerances', '1.0,0.6,0.4,0.4')
+        self._optioninfo.setdefault('wavecal_echelle_tolerances', 'wavecal_echelle_2d: matching tolerance (px) of each round; every round refits and clips at\n3 sigma (robust).')
+        self._options.setdefault('wavecal_echelle_shift_range', '20')
+        self._optioninfo.setdefault('wavecal_echelle_shift_range', 'wavecal_echelle_2d: search +/- this many pixels along the dispersion for the shift of the arc\nfrom the reference.')
+        self._options.setdefault('wavecal_echelle_order_offsets', '3')
+        self._optioninfo.setdefault('wavecal_echelle_order_offsets', 'wavecal_echelle_2d: also try order numbers offset by up to this many orders (findSlitlets\nfound more or fewer orders at the ends than for the reference).')
+        self._options.setdefault('wavecal_echelle_peak_sigma', '8')
+        self._optioninfo.setdefault('wavecal_echelle_peak_sigma', 'wavecal_echelle_2d: arc peaks are local maxima above this many (robust) sigma over a\n51-px running median.')
+        self._options.setdefault('wavecal_echelle_min_fraction', '0.4')
+        self._optioninfo.setdefault('wavecal_echelle_min_fraction', 'wavecal_echelle_2d quality gate: at least this fraction of the arc peaks used in the fit.')
+        self._options.setdefault('wavecal_echelle_max_rms', '0.2')
+        self._optioninfo.setdefault('wavecal_echelle_max_rms', 'wavecal_echelle_2d quality gate: robust rms of the fit at most this many pixels.')
+        self._options.setdefault('wavecal_echelle_min_order_lines', '5')
+        self._optioninfo.setdefault('wavecal_echelle_min_order_lines', 'wavecal_echelle_2d: an order with fewer lines than this is graded marginal at best (its\nsolution comes from the other orders), poor if a full fit extrapolates to it.')
         self._options.setdefault('wavecal_fallback', 'learned,neighbor,trend,pattern,blind')
         self._optioninfo.setdefault('wavecal_fallback', 'If the 3 brightest lines cannot be matched with wavelength_scale_guess and\nmin/max_wavelength (or the solution is graded wavecal_retry_grade or worse), try these guesses,\nin order (comma-separated, or none).  Each uses line intensities measured in the calibrated\nslitlets when there are any.  learned = the configured guess with those measured intensities;\nneighbor = the solution of a calibrated slitlet covering the same range, shifted by\ncross-correlating the 1-d cuts; trend = predicted from the calibrated slitlets on either side\n(orders, e.g. MIRADAS); pattern = matching the spacing ratios of neighboring bright lines\n(no intensities); blind = cross-correlation over scales and zero points; vote = the\nline-identification vote (see wavecal_initial_method).  A solution from a\nfallback is kept only if graded satisfactory or better with enough lines.')
         self._options.setdefault('wavecal_retry_grade', 'poor')
@@ -3072,6 +3234,17 @@ class wavelengthCalibrateProcess(fatboyProcess):
         scaleAfterFirstPass = None
         schedule = [(j, 1) for j in range(nslits)]
         ischedule = 0
+        #wavecal_echelle_2d: solve all orders at once; each slitlet then takes its order's solution instead of matching
+        echelleCands = None
+        if (str(self.getOption("wavecal_echelle_2d", fdu.getTag())).lower() == "yes"):
+            if (useWCfile):
+                echelleList = self.getWCParam(wcinfo, 'line_list', 0)
+            else:
+                echelleList = line_list
+            echelleCands = self.echelle2DCalibrate(fdu, skyFDU, slitmask, nslits, ylos, yhis, doIndividualSlitlets, echelleList)
+            if (echelleCands is not None):
+                #no second pass: every order has its solution
+                fallbackMethods = []
         #A fallback match narrows the wavelength range for its own slitlet only; restore it for the next one
         if (not useWCfile):
             origMinWavelength = min_wavelength
@@ -3300,6 +3473,17 @@ class wavelengthCalibrateProcess(fatboyProcess):
                         min_wavelength = max_wavelength
                         max_wavelength = tmp
 
+                    echelleCand = None
+                    if (echelleCands is not None and not mult_seg):
+                        echelleCand = echelleCands.get(j)
+                    if (echelleCand is not None):
+                        #The template below spans this order's 2-D solution
+                        lamEnds = polyFunction(echelleCand["coeffs"], np.array([0., len(oned)-1.]), echelleCand["fit_order"])
+                        min_wavelength = float(np.min(lamEnds))
+                        max_wavelength = float(np.max(lamEnds))
+                        scale = echelleCand["scale"]
+                        nonlinear = False
+                        coeffs = [0, scale]
                     #Create 1st guess at dummy 1-d cuts and add gaussians for each line in line list
                     (dummySize, dummyFlux, dummyWave, dummyOrder) = self.buildDummySpectrum(min_wavelength, max_wavelength, scale, nonlinear, coeffs, masterFlux, masterWave, gaussWidth)
                     if (passNum == 1 and dummyFlux[100:-100].max() == 0):
@@ -3394,7 +3578,12 @@ class wavelengthCalibrateProcess(fatboyProcess):
                         learnedFlux = self.learnedLineFlux(masterFlux, lineMeasures[line_list])
                     cand = None
                     failReason = "3 brightest lines not matched"
-                    if (passNum == 1):
+                    if (echelleCand is not None):
+                        #wavecal_echelle_2d
+                        cand = echelleCand
+                        print("\tOrder "+str(int(cand["order"]))+": solution from the 2-D echelle fit, "+str(len(cand["reflines"]))+" lines in this order")
+                        self._log.writeLog(__name__, "Order "+str(int(cand["order"]))+": solution from the 2-D echelle fit, "+str(len(cand["reflines"]))+" lines in this order", printCaller=False, tabLevel=1)
+                    elif (passNum == 1):
                         success = False
                         if (initialVote):
                             failReason = "fallback: no significant line vote"

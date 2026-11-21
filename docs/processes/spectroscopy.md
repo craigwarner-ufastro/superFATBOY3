@@ -325,6 +325,7 @@ constant along each emission line. It then applies them to the image with a driz
 
 - **Continua** are traced from the science frames (or from special frames you point to with `longslit_continua_frames` and `mos_continua_frames`) or taken from a distortion map.
   For MOS data with no bright continua the curvature is often constant for a given instrument setup, in which case you can provide a precomputed map with `xtrans_rect_file`.
+  Frames given with `mos_continua_frames` are traced once per run and the transformation reused for the other objects with the same slitmask (`mos_continua_frames_reuse`, v2.5.11).
 - **Sky or arc lines** are traced from the clean sky (`use_arclamps = no`) or the master arclamp (`use_arclamps = yes`). A precomputed map can be given with `ytrans_rect_file`.
 - Everything is carried through to the noisemap and the slitmask, so later processes see rectified versions of both.
 
@@ -349,6 +350,7 @@ How the work is divided depends on `mos_mode` (MOS and IFU data):
 | `continuum_trace_xinit` | middle of chip | Column at which to start tracing (MIRADAS: 1800) |
 | `max_continua_per_slit` | `1` | Trace up to this many continua per slitlet (MIRADAS: 3) |
 | `min_threshold` | `5` | Minimum significance, in sigma, for a continuum (MIRADAS: 4) |
+| `mos_continua_frames_reuse` | `yes` | With `mos_continua_frames` given as a `<calib>`: trace those frames for the first object, then reuse that continuum transformation for every other object with the same frames and the same slitmask, instead of tracing the same frames again for each object (the result would be identical). `no` = trace them for every object. EXPERT: 22 objects x 94 orders used to be traced 22 times. |
 | `mos_min_continua_global_fit` | `3` | For `whole_chip` and `use_slitpos`: if fewer continua are traced (or they span less than 25% of the slitlets), the global fit can't constrain the cross-dispersion terms, so the continuum transformation already calculated for another object with the same mask is reused (with a warning). Typical case: a telluric standard with one bright star. `0` = always fit. |
 | `min_sky_threshold` | `2.5` | Minimum significance for a sky or lamp line |
 | `sky_max_slope` | `0.04` | Maximum slope of a sky line. Raise for strongly tilted lines (MIRADAS: 0.6). |
@@ -673,6 +675,57 @@ differs only by extrapolating past the last line does not count. Cuts recovered 
 
 The MIRADAS SOS misses are segments with only 10-13 lines. With the default `guess`, the pipeline's results are
 unchanged: the logs of 625 standalone runs and of LUCI and MIRADAS SOS pipeline runs are identical to v2.4.35.
+
+### Echelle data: one 2-D solution for all orders (`wavecal_echelle_2d`)
+
+For a cross-dispersed echelle with one slitlet per order (`calibrate_slitlets_individually = yes`), `wavecal_echelle_2d = yes`
+replaces the order-by-order matching with one fit to the arc lines of **all** orders (v2.5.11, module `echelleWavecal.py`):
+
+    m * lambda = sum_ij c_ij u^i n^j,   u = (y - y_center)/y_scale,   n = (m - order_center)/order_scale
+
+where y is the pixel along the dispersion and m the echelle order number. By the grating equation m*lambda is a smooth function of
+position on the chip, so the lines of every order constrain every other order, and an order with few lines still gets a good
+solution. It starts from a stored **reference solution** (`wavecal_echelle_reference`, a text file in `data/config`, e.g.
+`wc_expert_ehr_2d.dat`), which also numbers the orders: m = `order_zero` + `order_sign` × slitlet.
+
+1. One cut per order (the median across the order at each pixel). Arc peaks: local maxima above `wavecal_echelle_peak_sigma` (8)
+   robust sigma over a 51-px running median, centroided with a Gaussian fit.
+2. Shift search: the shift along the dispersion (±`wavecal_echelle_shift_range` px) and the order offset (±`wavecal_echelle_order_offsets`,
+   in case findSlitlets found more or fewer end orders) that put the most peaks within 0.5 px of a list line.
+3. Shrinking tolerance (`wavecal_echelle_tolerances`, 1.0, 0.6, 0.4, 0.4 px): match every peak to its nearest unflagged list line,
+   fit, clip at 3σ robust (σ = 1.4826 × median absolute deviation, at least 0.15 px), five times per round.
+4. `wavecal_echelle_fit = correction` (default) fits only a low-order correction (`wavecal_echelle_correction_degree`, 2,1) to the
+   reference, so orders the arc does not light keep the reference's shape; `full` refits every coefficient (for an arc that lights all
+   orders, e.g. to make a new reference).
+5. Quality gate: at least `wavecal_echelle_min_fraction` (0.4) of the peaks used and robust rms at most `wavecal_echelle_max_rms`
+   (0.2 px); otherwise an ERROR and the orders are calibrated one by one as without the option.
+6. Each order's solution is written as an ordinary per-slitlet polynomial (degree `degree_y` in y, exact for this model), so the QA
+   grades, `qa_*.dat`, header keywords, resampling and everything downstream are unchanged. An order with fewer than
+   `wavecal_echelle_min_order_lines` (5) lines of its own is graded marginal at best (poor if a full fit extrapolates to it), with a warning.
+   The fitted 2-D solution is written as `wavelengthCalibrated/echelle2d_<arc>.dat`, in the reference format.
+
+Measured on EXPERT (4 nights, rectified THAR and THAR_REF frames): 2450-2840 lines in 76-94 orders, robust rms 0.06 px (~60 m/s per
+line), the same with the stored reference as with a fresh bootstrap; it recovers a 15.6 px shift with two orders missing. A full fit
+to THAR, which has no lines in the 19 reddest orders, extrapolates there by up to 3 px; the correction fit stays within 0.14 px of
+the THAR_REF solution. THAR_REF and THAR give the same solution to +0.01 px.
+
+How the EXPERT reference was made: the solar (twilight) spectrum was cross-correlated with the Kurucz flux atlas in 16 pieces per order,
+grown out from each order's center, and fit in 2-D (0.55 px); ThAr peaks were then matched with the shrinking tolerance. That
+bootstrap is needed only once per instrument setup; the stored reference was fit jointly to 8 arcs (THAR and THAR_REF on 4 nights,
+21272 lines, 0.062 px).
+
+| Option | Default | Meaning |
+|---|---|---|
+| `wavecal_echelle_2d` | `no` | `yes` = one 2-D solution for all orders (above) |
+| `wavecal_echelle_reference` | `None` | Reference solution file (`data/config` or a path) |
+| `wavecal_echelle_fit` | `correction` | `correction` (reference + low-order correction) or `full` |
+| `wavecal_echelle_correction_degree` | `2,1` | Degree of the correction along the dispersion, across orders |
+| `wavecal_echelle_tolerances` | `1.0,0.6,0.4,0.4` | Matching tolerance of each round (px) |
+| `wavecal_echelle_shift_range` | `20` | Shift search range (px) |
+| `wavecal_echelle_order_offsets` | `3` | Order-number offsets tried |
+| `wavecal_echelle_peak_sigma` | `8` | Peak detection threshold (robust sigma) |
+| `wavecal_echelle_min_fraction`, `wavecal_echelle_max_rms` | `0.4`, `0.2` | Quality gate: fraction of peaks used, robust rms (px) |
+| `wavecal_echelle_min_order_lines` | `5` | Orders with fewer own lines are graded marginal at best |
 
 ## resample
 

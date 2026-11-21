@@ -2661,6 +2661,27 @@ class rectifyProcess(fatboyProcess):
         return trans
     #end findOtherContinuumTransform
 
+    #Find a continuum transformation traced for another object on the same mos_continua_frames
+    #with the same slitmask (mos_continua_frames_reuse = yes): the trace would be identical, so
+    #trace the frames once per run instead of once per object.  Returns None if there is none.
+    def findContinuaFramesTransform(self, fdu, obstype, calibs):
+        contName = "ytrans_rect"
+        if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
+            contName = "xtrans_rect"
+        if (obstype != contName or not 'continua_frames_key' in calibs or not 'slitmask' in calibs):
+            return None
+        properties = dict()
+        properties['specmode'] = fdu.getProperty("specmode")
+        properties['dispersion'] = fdu.getProperty("dispersion")
+        properties['continua_frames_key'] = calibs['continua_frames_key']
+        properties['continua_frames_slitmask'] = calibs['slitmask'].getFullId()
+        trans = self._fdb.getMasterCalib(filter=fdu.filter, obstype=obstype, section=fdu.section, shape=fdu.getShape(), properties=properties, tag=fdu.getTag())
+        if (trans is not None):
+            print("rectifyProcess::findContinuaFramesTransform> Reusing continuum transformation "+trans.getFullId()+" traced on the same mos_continua_frames for "+fdu.getFullId()+".")
+            self._log.writeLog(__name__, "Reusing continuum transformation "+trans.getFullId()+" traced on the same mos_continua_frames for "+fdu.getFullId()+".")
+        return trans
+    #end findContinuaFramesTransform
+
     #Adds 'xtrans_rect' and 'ytrans_rect' to calibs and returns calibs
     def calcMOSRectification(self, fdu, rctfdus, skyFDU, calibs):
         mosMode = self.getOption("mos_mode", fdu.getTag())
@@ -2720,6 +2741,14 @@ class rectifyProcess(fatboyProcess):
                     calibs['xtrans_rect'] = prevTrans
                 else:
                     calibs['xtrans_rect'] = self.calculateMOSContinuaTrans(fdu, coords, mosMode, calibs)
+            if (prevTrans is None and 'continua_frames_key' in calibs):
+                #Traced on frames given in the XML: let other objects with the same frames and slitmask reuse it
+                contName = "ytrans_rect"
+                if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
+                    contName = "xtrans_rect"
+                if (calibs[contName] is not None):
+                    calibs[contName].setProperty("continua_frames_key", calibs['continua_frames_key'])
+                    calibs[contName].setProperty("continua_frames_slitmask", calibs['slitmask'].getFullId())
         else:
             print("rectifyProcess::calcMOSRectification> Skipping continua rectification...")
             self._log.writeLog(__name__, "Skipping continua rectification...")
@@ -3067,6 +3096,9 @@ class rectifyProcess(fatboyProcess):
                     frameFDUs.append(fatboySpecCalib(self._pname, "rectification_frame", fdu, filename=frame, log=self._log))
             if (len(frameFDUs) > 0):
                 calibs['mos_continua_frames'] = frameFDUs
+                if (self.getOption("mos_continua_frames_reuse", fdu.getTag()).lower() == "yes"):
+                    #Same frames (and same slitmask, checked below) = same trace: key to find it again
+                    calibs['continua_frames_key'] = ",".join(sorted([os.path.abspath(f) for f in frameList if os.access(f, os.F_OK)]))
 
         #Find master clean sky and master arclamp associated with this object
         #Do this once in getCalibs rather than having to get them again in
@@ -3196,6 +3228,9 @@ class rectifyProcess(fatboyProcess):
                         xtrans_rect.setProperty("dispersion", fdu.getProperty("dispersion"))
                         self._fdb.appendCalib(xtrans_rect)
                         calibs['xtrans_rect'] = xtrans_rect
+                    else:
+                        #4) Look for a continuum transformation already traced on the same mos_continua_frames for another object
+                        calibs['xtrans_rect'] = self.findContinuaFramesTransform(fdu, "xtrans_rect", calibs)
 
             #Is y-transformation passed as calib?
             #1) Look for FDU property ytrans_rect
@@ -3218,6 +3253,9 @@ class rectifyProcess(fatboyProcess):
                         ytrans_rect.setProperty("dispersion", fdu.getProperty("dispersion"))
                         self._fdb.appendCalib(ytrans_rect)
                         calibs['ytrans_rect'] = ytrans_rect
+                    else:
+                        #4) Look for a continuum transformation already traced on the same mos_continua_frames for another object
+                        calibs['ytrans_rect'] = self.findContinuaFramesTransform(fdu, "ytrans_rect", calibs)
 
             #If xcoeffs and ycoeffs exist, return them here
             if (calibs['xtrans_rect'] is not None and calibs['ytrans_rect'] is not None):
@@ -3780,6 +3818,8 @@ class rectifyProcess(fatboyProcess):
 
         self._options.setdefault('mos_continua_frames', None)
         self._optioninfo.setdefault('mos_continua_frames', 'FITS file or ASCII list of FITS files to use to trace out continua')
+        self._options.setdefault('mos_continua_frames_reuse', 'yes')
+        self._optioninfo.setdefault('mos_continua_frames_reuse', 'yes | no.  yes = trace the mos_continua_frames calib once and reuse the\ncontinuum transformation for every other object with the same frames and slitmask.\nno = trace them again for every object (identical result, slower).')
         self._options.setdefault('mos_continuum_boundary_size', 50)
         self._optioninfo.setdefault('mos_continuum_boundary_size', 'MOS only! Step size in pixels for boundary\nat edges to not attempt to trace continua.\nDefault: 50')
         self._options.setdefault('mos_continuum_step_size', 5)
