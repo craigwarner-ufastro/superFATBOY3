@@ -11,7 +11,7 @@ for every option and its default, see the [options reference](../options-referen
 | Guide | Covers |
 |---|---|
 | [Imaging processes](imaging.md) | `linearity`, `darkSubtract`, `biasSubtract`, `flatDivide`, `badPixelMask`, `skySubtract`, `cosmicRays`, `alignStack` |
-| [Spectroscopy processes](spectroscopy.md) | `noisemap`, `createCleanSkies`, `createMasterArclamps`, `findSlitlets`, `cosmicRaysSpec`, `flatDivideSpec`, `badPixelMaskSpec`, `skySubtractSpec`, `rectify`, `doubleSubtract`, `shiftAdd`, `slitletAlign`, `wavelengthCalibrate`, `resample`, `extractSpectra`, `calibStarDivide` |
+| [Spectroscopy processes](spectroscopy.md) | `noisemap`, `createCleanSkies`, `createMasterArclamps`, `findSlitlets`, `cosmicRaysSpec`, `flatDivideSpec`, `badPixelMaskSpec`, `skySubtractSpec`, `rectify`, `doubleSubtract`, `shiftAdd`, `slitletAlign`, `wavelengthCalibrate`, `resample`, `extractSpectra`, `radialVelocity`, `calibStarDivide` |
 | [Instrument-specific processes](instruments.md) | MIRADAS, MEGARA, SINFONI, CIRCE, EMIR and other instrument processes |
 | [MIRADAS guide](../miradas.md) | A complete walk-through of a MIRADAS reduction |
 
@@ -95,6 +95,7 @@ linearity → noisemap → darkSubtract → createCleanSkies → createMasterArc
 | `wavelengthCalibrate` | Fit a wavelength solution from sky or arclamp lines | [spectroscopy](spectroscopy.md#wavelengthcalibrate) |
 | `resample` | Resample to a linear wavelength scale | [spectroscopy](spectroscopy.md#resample) |
 | `extractSpectra` | Find spectra and extract them to 1-d | [spectroscopy](spectroscopy.md#extractspectra) |
+| `radialVelocity` | Radial velocities by cross-correlation with a line mask | [spectroscopy](spectroscopy.md#radialvelocity) |
 | `calibStarDivide` | Divide by a standard-star spectrum | [spectroscopy](spectroscopy.md#calibstardivide) |
 | `miradasCollapseSpaxels`, `miradasCreate3dDatacubes`, `miradasCombineSlices`, `miradasStitchOrders`, `miradasCharacterizePSF`, `miradasDARFromConditions`, `miradasDARFromData`, `miradasRegisterWCS` | MIRADAS IFU steps | [instruments](instruments.md#miradas) |
 | `trimOverscan`, `trimWindow` | Trim overscan or a sub-window | [instruments](instruments.md#trimming) |

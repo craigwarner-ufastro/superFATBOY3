@@ -2,7 +2,7 @@
 
 *[Docs home](README.md)*
 
-**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.12.
+**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.13.
 Run `superFatboy3.py -list` yourself for the live list, or regenerate this file with
 `python3 docs/gen_options_reference.py`. For prose descriptions of what each process does, see the
 [process guide](processes/README.md).
@@ -45,6 +45,7 @@ carry a noisemap also accept `write_noisemaps`. They are listed here only where 
 - [miradasStitchOrders](#miradasstitchorders)
 - [mosaicFourStar](#mosaicfourstar)
 - [noisemap](#noisemap)
+- [radialVelocity](#radialvelocity)
 - [rectify](#rectify)
 - [remergeCirce](#remergecirce)
 - [resample](#resample)
@@ -632,6 +633,36 @@ Set in the `<parameters>` section of the XML file with `<param name="..." value=
 | `create_calib_only` | `no` |  |
 | `write_calib_output` | `no` |  |
 | `write_output` | `no` |  |
+
+## radialVelocity
+
+| Option | Default | Notes |
+|---|---|---|
+| `create_calib_only` | `no` |  |
+| `rv_continuum_order` | `5` | Polynomial order of the upper-envelope continuum fit per spectrum. |
+| `rv_dec_keyword` | `DEC` | Header keyword for the target Dec (degrees or dd:mm:ss). |
+| `rv_guess` | `None` | Starting RV (km/s, topocentric, i.e. as observed).  Default: found by a coarse CCF over +/- rv_search_range. |
+| `rv_mask` | `rv_mask_solar_R80k.dat` | CCF line mask: a file of wavelength (same units as the wavelength solution) and weight; looked up in data/linelists if not a path. rv_mask_solar_R80k.dat = solar flux atlas lines at R=80000 (FGK stars). |
+| `rv_mask_width` | `1.0` | Width of each mask box in km/s (about one pixel at R=80000). |
+| `rv_midpoint_keywords` | `FCJD,MJD-MID,JD-MID,BJD-MID` | Time keywords that already give the (flux-weighted) exposure midpoint. |
+| `rv_min_ccf_snr` | `5` | Minimum CCF contrast / CCF noise for an order RV to be accepted. |
+| `rv_min_lines` | `5` | Minimum number of mask lines for an order to be used. |
+| `rv_min_orders` | `10` | Frames with fewer accepted orders get RVQUAL = poor and a warning (faint frames, where the coarse search can lock onto noise). |
+| `rv_orders` | `None` | Slitlets/orders to use (1-based, e.g. 10-75,80).  Default: all. |
+| `rv_ra_keyword` | `RA` | Header keyword for the target RA (degrees or hh:mm:ss). |
+| `rv_search_range` | `200` | Half-range (km/s) of the coarse search when rv_guess is not given. |
+| `rv_site` | `None` | Observatory latitude,longitude(east+),altitude_m for the barycentric correction (e.g. 32.4420,-110.7890,2791).  Not set = no correction. |
+| `rv_skip_objects` | `None` | Objects to skip (comma separated, wildcards allowed), e.g. thar_* for arc frames reduced as objects. |
+| `rv_solar_objects` | `sun,solar,sky` | Objects that are (scattered) sunlight: corrected with the Sun's velocity relative to the observer instead of the barycentric correction, so RV ~ 0. |
+| `rv_step` | `0.25` | Velocity step (km/s) of the fine CCF. |
+| `rv_target_file` | `None` | Optional table: object ra_deg dec_deg [pmra pmdec (mas/yr) epoch (yr) parallax (mas)].  Overrides the header coordinates and applies proper motion (tau Ceti moves 30" in 20 yr: ~4 m/s in the correction). |
+| `rv_telluric_windows` | `5880:5990,6270:6330,6860:6960,7160:7340,7590:7720,8110:8350,8900:9400` | Observed-frame wavelength ranges lo:hi (comma separated) where mask lines are dropped (O2, H2O bands).  none = keep all. |
+| `rv_time_keyword` | `FCJD,MJD-OBS,JD,DATE-OBS` | Header keywords for the observation time, first present wins (JD, MJD or ISO date).  Keywords in rv_midpoint_keywords are used as is; others are taken as the start and EXPTIME/2 is added. |
+| `rv_trim_pixels` | `100` | Pixels ignored at each end of every extracted spectrum (low blaze, flat edges). |
+| `rv_window` | `25` | Half-width (km/s) of the fine CCF around the guess. |
+| `write_calib_output` | `no` |  |
+| `write_output` | `no` |  |
+| `write_plots` | `no` | Write radialVelocities/ccf_<frame>.png (summed CCF and order RVs). |
 
 ## rectify
 

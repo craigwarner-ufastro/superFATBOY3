@@ -163,6 +163,17 @@
     <option name="write_output" value="yes"/>
     <option name="write_noisemaps" value="yes"/>
   </process>
+
+  <!-- Radial velocities (v2.5.13): CCF with the EXPERT solar mask (Sun = 0), barycentric correction for Mt. Lemmon with
+       Hipparcos proper motions for the 35 stars observed in 2019 (expert_rv_targets.dat; add new targets there).  Skip the
+       THAR blocks reduced as objects.  Output radialVelocities/rv_*.fits and rv_summary.txt. -->
+  <process name="radialVelocity">
+    <option name="rv_mask" value="rv_mask_expert_solar.dat"/>
+    <option name="rv_site" value="32.4420,-110.7890,2791"/>
+    <option name="rv_target_file" value="expert_rv_targets.dat"/>
+    <option name="rv_skip_objects" value="thar_*"/>
+    <option name="write_plots" value="yes"/>
+  </process>
 </processes>
 
 <parameters>

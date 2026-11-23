@@ -40,6 +40,7 @@ def getProcessDict():
     processDict['findSlitlets'] = findSlitletProcess.findSlitletProcess
     processDict['flatDivideSpec'] = flatDivideSpecProcess.flatDivideSpecProcess
     processDict['noisemap'] = noisemapProcess.noisemapProcess
+    processDict['radialVelocity'] = radialVelocityProcess.radialVelocityProcess
     processDict['rectify'] = rectifyProcess.rectifyProcess
     processDict['resample'] = resampleProcess.resampleProcess
     processDict['shiftAdd'] = shiftAddProcess.shiftAddProcess

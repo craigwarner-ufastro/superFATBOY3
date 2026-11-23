@@ -120,8 +120,22 @@ pass and fit functions in `docs/processes/spectroscopy.md`.
   order** (`wavecal_drift_cut`): with the median, THAR lines centroid 0.005 px differently (line tilt x uneven slice illumination) and the
   correction overshot (extracted THAR +0.010 -> -0.006 px; with mean -> -0.002 +/- 0.001). 10-07: THAR - THAR_REF master -0.012 px,
   drift 0.003 px/night, leave-one-block-out 0.001 px; GPU == CPU (365 files, noisemaps only differ). Tests `expert-2019-10-07-{gpu,cpu}-drift`,
-  scripts `/nvme/cwarner/claude/scratch/expert/drift2d/`. RV roadmap (6 phases) is in the report artifact; open decisions: RV code in
-  superFATBOY vs separate, rectify line-tilt removal, which nights to copy next.
+  scripts `/nvme/cwarner/claude/scratch/expert/drift2d/`. RV roadmap (6 phases) is in the report artifact.
+- **v2.5.13 (2026-11-23)**: all 4 nights rerun with drift (`xml/claude_expert_<night>_{gpu,cpu}_drift.xml`, made by
+  `scratch/expert/nights3/gen_drift.py`; outputs `expert-<night>-{gpu,cpu}-drift`, hard-link copies with WC+extraction rerun):
+  THAR - THAR_REF -0.009..-0.012 px (varies by night), drift <= 0.004 px/night, extracted THAR within 0.002 px. **Line tilt is
+  negligible for RVs** (Craig asked): median 0.06 px across an order (0.1-0.19 mid orders), but tilt x frame-to-frame change of
+  slice illumination = 0.14 m/s rms (`scratch/expert/tilt/{tilt,jitter}.py`; use `rct_*` rectified frames - `diff_*` are sparse CR
+  maps). New process **`radialVelocity`** (Craig chose a superFATBOY process after extractSpectra, output `rv_*.fits`):
+  CCF with box mask, inverse-variance summed CCF (line-count weighting let noisy orders pull 0.5 km/s), Bouchy errors from the
+  NM_es noise map (bench gotcha: NM_es files are in extractedSpectra/, not noisemaps/), astropy barycentric + Hipparcos PMs
+  (`data/config/expert_rv_targets.dat`, VizieR I/311 via vizier.cfa.harvard.edu, throttles: retry), solar frames corrected
+  with the Sun's topocentric velocity, wavelengths in float64 (`getWavelengthSolution` is float32 = 18 m/s). Masks:
+  `rv_mask_solar_R80k.dat` (Kurucz atlas, Sun +0.54 km/s = ~grav. redshift) and `rv_mask_expert_solar.dat` (lines
+  re-measured in the 8 solar frames, Sun = 0). Leave-one-night-out: tau Ceti 1.4 m/s over 3 nights (photon 1.9), Sun 3.4
+  m/s; sigma Dra 26 m/s unexplained. Per-order RV pattern (~80 m/s) is the stellar line sets, not wavelengths (THAR per
+  order 19 m/s, r = 0.22). Faint frames (S/N 1-3/px) -> `RVQUAL = poor`. Scripts `/nvme/cwarner/claude/scratch/expert/rv/`
+  (bench.py stub FDU, mkmask.py, rvnights.py, cmp.py). Open: which nights next, template matching vs per-order solar zero points.
 
 ## RHO, FISICA, CIRCE, F2 2017, FourStar, FIRE; GPU pysurfit, triangles chaining, paging fix (2026-10-05/06, v2.4.21-2.4.31)
 

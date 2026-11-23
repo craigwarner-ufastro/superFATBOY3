@@ -11,6 +11,8 @@ OSIRIS longslit, KAST longslit and MIRADAS (see [instruments](../instruments.md)
 Longslit:  noisemap → biasSubtract → createMasterArclamps → cosmicRaysSpec → flatDivideSpec → skySubtractSpec
              → rectify → shiftAdd → wavelengthCalibrate → extractSpectra → calibStarDivide
 
+Echelle RVs: ... → rectify → wavelengthCalibrate → extractSpectra → radialVelocity
+
 MOS:       linearity → noisemap → darkSubtract → createCleanSkies → createMasterArclamps → findSlitlets
              → cosmicRaysSpec → flatDivideSpec → badPixelMaskSpec → skySubtractSpec → rectify → doubleSubtract
              → shiftAdd → wavelengthCalibrate → extractSpectra → calibStarDivide
@@ -44,6 +46,7 @@ meaning MOS) and `dispersion` (`horizontal`, the default, or `vertical`).
 - [wavelengthCalibrate](#wavelengthcalibrate)
 - [resample](#resample)
 - [extractSpectra](#extractspectra)
+- [radialVelocity](#radialvelocity)
 - [calibStarDivide](#calibstardivide)
 
 ---
@@ -804,6 +807,84 @@ outside the fit window) the detected range is used instead and a warning is logg
 | `write_plots` | `no` | Save QA plots as PNG |
 
 If a frame has more than one spectrum (MOS), the output file is a 2-d image with **one row per spectrum**. Output: `extractedSpectra/es_*.fits` (and `qa_*` images).
+
+## radialVelocity
+
+Measures the radial velocity of each extracted frame by cross-correlation with a line mask (new in v2.5.13). Put it directly
+after `extractSpectra`; it needs the per-slitlet wavelength solutions from `wavelengthCalibrate` (header `PORDERnn`/`PCFi_Snn`,
+evaluated in double precision: the float32 evaluation used elsewhere rounds 6000 Å to ~18 m/s) and uses the `extractSpectra`
+noise map (`write_noisemaps` is not needed; the map is on the frame) for the errors.
+
+For every extracted spectrum (an echelle order or a slitlet):
+
+1. The ends (`rv_trim_pixels`) are dropped and the spectrum is divided by an upper-envelope polynomial continuum
+   (`rv_continuum_order`, absorption lines rejected iteratively).
+2. Mask lines inside `rv_telluric_windows` (observed frame) are dropped. Each remaining line is a box `rv_mask_width` km/s wide
+   whose flux is integrated exactly over fractional pixels, weighted by the line's mask weight. A line is kept only if its box
+   stays on good pixels at every trial velocity, so the line set does not change across the CCF.
+3. Without `rv_guess`, a coarse CCF of all orders over ±`rv_search_range` (1 km/s steps) gives the starting velocity; the fine
+   CCF covers ±`rv_window` around it in `rv_step` steps.
+4. A Gaussian fit to the order's CCF gives the order RV. The photon-noise error comes from the CCF slope and the propagated
+   noise (Bouchy et al. 2001), corrected for the CCF being oversampled (points one pixel apart are independent).
+
+The frame RV is the Gaussian fit to the **inverse-variance weighted sum** of the accepted orders' CCFs (weighting orders by
+line count instead let noisy blue orders pull the RV by up to 0.5 km/s). The weighted mean of the order RVs, clipped at 5×MAD
+in velocity, is recorded as a check (`RVWMEAN`, its scatter-based error `RVWERR` and `RVCHI2`).
+
+**Velocity correction.** With `rv_site` set, the measured (topocentric) RV is corrected to the solar-system barycenter with
+astropy (`RV = RVRAW + BERV + RVRAW·BERV/c`; `BJD_TDB` is written too). Coordinates come from `rv_target_file` (with proper
+motion and parallax, applied to the date: 3-9 m/s for nearby high-proper-motion stars such as τ Ceti or 40 Eri) or the
+`rv_ra_keyword`/`rv_dec_keyword` header values. Frames whose object matches `rv_solar_objects` (daytime sky) are corrected
+with the Sun's velocity relative to the site instead, so the Sun should come out at 0. The time is the first of
+`rv_time_keyword` present; keywords not listed in `rv_midpoint_keywords` are taken as the exposure start and EXPTIME/2 is
+added. astropy is not allowed to download IERS tables (the built-in tables are accurate enough for this).
+
+**Masks.** `rv_mask_solar_R80k.dat` (default) holds 5019 lines from the Kurucz 2005 solar flux atlas (air) convolved to
+R = 80000: minima at least 10% deep with prominence ≥ 0.05, Balmer and Ca II H&K regions removed, weight = depth. Its
+wavelengths are on a laboratory-like scale: on EXPERT the Sun comes out at +0.54 km/s (close to the solar gravitational
+redshift, 0.636 km/s). `rv_mask_expert_solar.dat` re-measures every line in EXPERT's own solar spectra, so the Sun has
+RV = 0: every atlas line is re-measured in the solar frames of four nights (Sun-observer velocity removed), the offsets are smoothed over 25 neighbouring lines, outliers dropped, and the whole mask shifted so the Sun's CCF RV is 0. Tested with masks built leaving one night out: the Sun repeats to 3.4 m/s over 8 frames, τ Ceti to 1.4 m/s over 3 nights (5.4 m/s with the atlas mask).
+With either mask the order RVs of one frame scatter by ~80-100 m/s (a reproducible pattern, the same in every solar frame).
+Only ~19 m/s of that is the wavelength solution (per-order THAR residuals); the rest is how each order's set of mask lines
+(blends, asymmetry, continuum) sees the stellar spectrum. It is constant, so it cancels in the frame RV from night to night,
+but the order mean (`RVWMEAN`) and `RVCHI2` reflect it. Use it for EXPERT, or build one the same way for another instrument.
+
+**Which orders are used.** The `ORDERS` table of the output gives each spectrum's `USED` flag and a `NOTE` saying why an order
+was dropped: no mask lines (all inside telluric windows), fewer than `rv_min_lines`, Gaussian fit failed, CCF contrast below
+`rv_min_ccf_snr` (typically the faint blue orders), no wavelength solution, too few good pixels, or clipped from the order
+mean as an outlier (`USED = 2`: still in the summed CCF). Frames with no significant order (too faint) log an ERROR and get no
+RV; the frame itself is not disabled. Frames with fewer than `rv_min_orders` accepted orders are written with `RVQUAL = poor`
+(on EXPERT, frames at S/N 1-3 per pixel, where the coarse search sometimes locked onto a noise peak).
+
+| Option | Default | Meaning |
+|---|---|---|
+| `rv_mask` | `rv_mask_solar_R80k.dat` | Line mask: wavelength and weight columns; looked up in `data/linelists` |
+| `rv_mask_width` | `1.0` | Width of each mask box (km/s; about one pixel at R = 80000) |
+| `rv_guess` | none | Starting RV (km/s, as observed); default = coarse search |
+| `rv_search_range` | `200` | Half-range (km/s) of the coarse search |
+| `rv_window` | `25` | Half-width (km/s) of the fine CCF |
+| `rv_step` | `0.25` | Step (km/s) of the fine CCF |
+| `rv_trim_pixels` | `100` | Pixels ignored at each end of every spectrum |
+| `rv_continuum_order` | `5` | Order of the continuum polynomial |
+| `rv_min_lines` | `5` | Minimum mask lines for an order |
+| `rv_min_ccf_snr` | `5` | Minimum CCF contrast / noise for an order |
+| `rv_min_orders` | `10` | Frames with fewer accepted orders get `RVQUAL = poor` and a warning |
+| `rv_orders` | all | Slitlets/orders to use, 1-based (`10-75,80`) |
+| `rv_telluric_windows` | O2 and H2O bands | Observed `lo:hi` ranges where mask lines are dropped; `none` keeps all |
+| `rv_skip_objects` | none | Objects to skip (wildcards), e.g. `thar_*` for arcs reduced as objects |
+| `rv_solar_objects` | `sun,solar,sky` | Objects that are sunlight: corrected with the Sun's velocity, not barycentric |
+| `rv_site` | none | `latitude,longitude(east+),altitude_m`; not set = no correction (topocentric RVs) |
+| `rv_time_keyword` | `FCJD,MJD-OBS,JD,DATE-OBS` | Time keywords, first present wins (JD, MJD or ISO date) |
+| `rv_midpoint_keywords` | `FCJD,MJD-MID,JD-MID,BJD-MID` | Time keywords that already give the exposure midpoint |
+| `rv_ra_keyword`, `rv_dec_keyword` | `RA`, `DEC` | Header coordinates (degrees or sexagesimal) |
+| `rv_target_file` | none | Table `object ra dec [pmra pmdec epoch parallax]` (degrees, mas/yr, year, mas) |
+| `write_plots` | `no` | `radialVelocities/ccf_*.png`: summed CCF with the fit and order RVs vs wavelength |
+
+Output: `radialVelocities/rv_*.fits` (primary header = the frame header plus `RV`, `RVERR`, `RVRAW`, `BERV`, `RVBCTYPE`,
+`BJD_TDB`, `RVTIME`, `RVTKEY`, `RVFWHM`, `RVCONTR`, `RVNORD`, `RVWMEAN`, `RVWERR`, `RVCHI2`, `RVMASK`, `RVSITE`; extension
+`CCF` = one row per spectrum plus the summed CCF, velocity axis in `CRVAL1`/`CDELT1`, as observed; extension `ORDERS` = the
+per-order table) and `radialVelocities/rv_summary.txt` (one line per frame). The RV keywords are also added to the frame's
+header. The process does not change the data.
 
 ## calibStarDivide
 
