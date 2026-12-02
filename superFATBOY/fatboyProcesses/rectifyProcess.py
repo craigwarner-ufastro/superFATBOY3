@@ -1570,6 +1570,38 @@ class rectifyProcess(fatboyProcess):
         return (coeffs, fit_order)
     #end fitPooledGoodSlitsTransform
 
+    ## Coefficients (in the layout of surfaceFunction, no constant term) of the shift-only model
+    ## y_out = y_in + a_1 x + a_2 x^2 + ... for the shift parameters q = (a_1, ..., a_order).
+    def shiftOnlyCoeffs(self, q, order):
+        nterms = (order+1)*(order+2)//2
+        coeffs = np.zeros(nterms)
+        i = 0
+        for j in range(order+1):
+            for l in range(j+1):
+                if (l == 0 and j >= 1):
+                    coeffs[i] = q[j-1]
+                elif (j == 1 and l == 1):
+                    coeffs[i] = 1.0
+                i += 1
+        return coeffs
+    #end shiftOnlyCoeffs
+
+    ## Fit the transformation of one MOS slit's continuum.  mode surface = a full 2-d polynomial in (x, y) (the
+    ## default, leastsq from the guess p).  mode shift_only = y_out = y_in + g(x): the trace only moves rows
+    ## along the dispersion axis and the cross-dispersion scale is held at 1.  A slit with ONE continuum has its
+    ## data at a single row, so the y terms of the 2-d fit are unconstrained and leastsq invents a scale
+    ## (e.g. 1.8, compressing a nod pair 16 px apart to 4 px); shift_only cannot.  Returns the coefficients.
+    def fitSlitContinuum(self, p, x, y, out, order, mode):
+        if (mode == "shift_only"):
+            q = leastsq(self.shiftOnlyResiduals, np.zeros(order), args=(x, y, out, order))[0]
+            return self.shiftOnlyCoeffs(q, order)
+        return leastsq(surfaceResiduals, p, args=(x, y, out, order))[0]
+    #end fitSlitContinuum
+
+    def shiftOnlyResiduals(self, q, x, y, out, order):
+        return out - surfaceFunction(self.shiftOnlyCoeffs(q, order), x, y, order)
+    #end shiftOnlyResiduals
+
     def calculateMOSContinuaTrans(self, fdu, coords, mosMode, calibs):
         if (isinstance(coords, str) and os.access(coords, os.F_OK)):
             #This is a coord_list filename
@@ -2040,6 +2072,7 @@ class rectifyProcess(fatboyProcess):
                 return False
             #end applyIndependentSlitletFallback
 
+            yModel = self.getOption("mos_continuum_y_model", fdu.getTag()).lower()
             for slitidx in range(nslits):
                 if (slitw[slitidx] > maxSlitWidth):
                     print("\tSlit "+str(slitidx+1)+" is a guide star box.  Skipping!")
@@ -2099,7 +2132,7 @@ class rectifyProcess(fatboyProcess):
                         #print ("P",p)
                         #print (len(slitxin), len(slityin), len(slityout), fit_order, terms)
                         #print ("SLITIDX", slitidx+1, seg)
-                        lsq = leastsq(surfaceResiduals, p, args=(slitxin, slityin, slityout, fit_order))
+                        lsq = (self.fitSlitContinuum(p, slitxin, slityin, slityout, fit_order, yModel),)
                     except Exception as ex:
                         print("rectifyProcess::calculateMOSContinuaTrans> ERROR performing least squares fit: "+str(ex)+"! Discarding Image "+fdu.getFullId()+"!")
                         self._log.writeLog(__name__, "ERROR performing least squares fit: "+str(ex)+"! Discarding Image "+fdu.getFullId()+"!", type=fatboyLog.ERROR)
@@ -2133,7 +2166,7 @@ class rectifyProcess(fatboyProcess):
                         #Refit, use last actual fit coordinates as input guess
                         p = coeffs
                         try:
-                            lsq = leastsq(surfaceResiduals, p, args=(slitxin, slityin, slityout, fit_order))
+                            lsq = (self.fitSlitContinuum(p, slitxin, slityin, slityout, fit_order, yModel),)
                         except Exception as ex:
                             print("rectifyProcess::calculateMOSContinuaTrans> ERROR performing least squares fit: "+str(ex)+"! Discarding Image "+fdu.getFullId()+"!")
                             self._log.writeLog(__name__, "ERROR performing least squares fit: "+str(ex)+"! Discarding Image "+fdu.getFullId()+"!", type=fatboyLog.ERROR)
@@ -2857,6 +2890,7 @@ class rectifyProcess(fatboyProcess):
             calibs = dict()
             headerVals = dict()
             headerVals['grism_keyword'] = fdu.grism
+            fdu.addMaskMatch(headerVals)
             properties = dict()
             properties['specmode'] = fdu.getProperty("specmode")
             properties['dispersion'] = fdu.getProperty("dispersion")
@@ -3105,6 +3139,7 @@ class rectifyProcess(fatboyProcess):
         #rectifyLongslit and rectifyMOS
         headerVals = dict()
         headerVals['grism_keyword'] = fdu.grism
+        fdu.addMaskMatch(headerVals)
         properties = dict()
         properties['specmode'] = fdu.getProperty("specmode")
         properties['dispersion'] = fdu.getProperty("dispersion")
@@ -3842,6 +3877,8 @@ class rectifyProcess(fatboyProcess):
         self._optioninfo.setdefault('mos_min_continua_global_fit', 'For mos_mode = whole_chip or use_slitpos: minimum number of traced continua, spanning\nat least 25% of the slitlets, needed to fit the continuum transformation.  With fewer (e.g.\na telluric standard with one bright star), reuse the continuum transformation already\ncalculated for another object with the same mask.  0 = always fit.')
         self._options.setdefault('mos_max_slit_width', 10)
         self._optioninfo.setdefault('mos_max_slit_width', 'Anything with a greater width is assumed to be a guide star\nbox and will be blanked out at this stage.')
+        self._options.setdefault('mos_continuum_y_model', 'surface')
+        self._optioninfo.setdefault('mos_continuum_y_model', 'mos_mode = independent_slitlets only.  surface (default) = fit each slitlet\'s continuum transformation with a 2-d polynomial in (x, y).  shift_only = y_out = y_in + g(x) with g a polynomial in x of order mos_fit_order, i.e. the cross-dispersion scale is held at 1.  Use shift_only for a slitlet with a single continuum (e.g. a telluric standard on its own slitmask): all its data lie at one row, so the y terms of the 2-d fit are unconstrained and the fit can invent a scale (a nod pair 16 pixels apart was compressed to 4).')
         self._options.setdefault('mos_mode', 'use_slitpos')
         self._optioninfo.setdefault('mos_mode', 'independent_slitlets | use_slitpos | whole_chip')
         self._options.setdefault('independent_slitlets_fallback', 'identity')

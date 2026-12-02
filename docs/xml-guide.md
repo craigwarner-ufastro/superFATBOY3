@@ -331,6 +331,10 @@ If your keyword is already in the list you need do nothing. If your exposure tim
 `readnoise_keyword` and so on; see the template for your instrument. `relative_offset_arcsec` tells superFATBOY the
 RA/Dec keywords are offsets in arcseconds rather than absolute coordinates.
 
+`mask_keyword` (spectroscopy, off by default) names the header keyword that identifies the slit mask (LUCI: `MASKID`). When it is set, flats, slitmasks and
+arclamps are only matched to frames taken through the same mask. This is what lets a standard star observed through its own mask build its own slitmask
+(see `calibStarDivide` in [processes/spectroscopy.md](processes/spectroscopy.md)).
+
 ## Tags: different settings for different data
 
 When one XML file holds several datasets (or one dataset with differently-treated objects), tags let a single `<option>`

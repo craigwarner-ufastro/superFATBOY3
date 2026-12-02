@@ -163,8 +163,10 @@ class createMasterArclampProcess(fatboyProcess):
             #Failed to obtain master master arclamp frame
             #Issue error message but do not disable FDUs as they may still be able to be processed with arclamps
             print("createMasterArclampProcess::execute> Warning: Could not create Master Arclamp frame for "+fdu.getFullId())
-            self._log.writeLog(__name__, "Could not create Master Arclamp frame for "+fdu.getFullId(), type=fatboyLog.WARNING)
-            return False
+            self._log.writeLog(__name__, "Could not create Master Arclamp frame for "+fdu.getFullId()+".  Continuing without one (e.g. a standard taken with no arclamps, calibrated from skylines).", type=fatboyLog.WARNING)
+            #Return True: not having an arclamp must not stop the frame going through the rest of the chain.
+            #Processes that need one report it themselves.
+            return True
 
         #Nothing else to do here as masterLamp has been added to database!
         return True
@@ -312,6 +314,7 @@ class createMasterArclampProcess(fatboyProcess):
 
         headerVals = dict()
         headerVals['grism_keyword'] = fdu.grism
+        fdu.addMaskMatch(headerVals)
 
         properties = dict()
         properties['specmode'] = fdu.getProperty("specmode")

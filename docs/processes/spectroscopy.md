@@ -84,6 +84,9 @@ your sky has few lines (short exposures, or optical data, where the sky is not l
 
 Output: `masterArclamps/` with `write_calib_output`.
 
+A frame for which no master arclamp can be made (for instance a standard taken without arclamps) gets a warning and goes on through the chain; it can still be calibrated from its sky lines (`use_arclamps = no`).
+Before v2.5.14 such a frame silently stopped here.
+
 ## findSlitlets
 
 Finds every slitlet (or fibre) on the detector, traces the top and bottom edge of each across the detector, and builds the **slitmask**.
@@ -354,6 +357,7 @@ How the work is divided depends on `mos_mode` (MOS and IFU data):
 | `max_continua_per_slit` | `1` | Trace up to this many continua per slitlet (MIRADAS: 3) |
 | `min_threshold` | `5` | Minimum significance, in sigma, for a continuum (MIRADAS: 4) |
 | `mos_continua_frames_reuse` | `yes` | With `mos_continua_frames` given as a `<calib>`: trace those frames for the first object, then reuse that continuum transformation for every other object with the same frames and the same slitmask, instead of tracing the same frames again for each object (the result would be identical). `no` = trace them for every object. EXPERT: 22 objects x 94 orders used to be traced 22 times. |
+| `mos_continuum_y_model` | `surface` | `mos_mode = independent_slitlets` only. `surface` = fit each slitlet's continuum transformation with a 2-d polynomial in (x, y). `shift_only` = `y_out = y_in + g(x)`, the cross-dispersion scale held at 1. Use it for a slitlet with a **single** continuum (a standard star on its own slitmask): all its data lie at one row, so the y terms of the 2-d fit are unconstrained and the fit invents a scale (a nod pair 16 px apart was squeezed to 4 px). |
 | `mos_min_continua_global_fit` | `3` | For `whole_chip` and `use_slitpos`: if fewer continua are traced (or they span less than 25% of the slitlets), the global fit can't constrain the cross-dispersion terms, so the continuum transformation already calculated for another object with the same mask is reused (with a warning). Typical case: a telluric standard with one bright star. `0` = always fit. |
 | `min_sky_threshold` | `2.5` | Minimum significance for a sky or lamp line |
 | `sky_max_slope` | `0.04` | Maximum slope of a sky line. Raise for strongly tilted lines (MIRADAS: 0.6). |

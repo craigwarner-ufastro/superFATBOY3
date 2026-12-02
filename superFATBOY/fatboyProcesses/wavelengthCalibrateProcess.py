@@ -52,6 +52,7 @@ class wavelengthCalibrateProcess(fatboyProcess):
 
         headerVals = dict()
         headerVals['grism_keyword'] = fdu.grism
+        fdu.addMaskMatch(headerVals)
         properties = dict()
         properties['specmode'] = fdu.getProperty("specmode")
         properties['dispersion'] = fdu.getProperty("dispersion")
@@ -563,6 +564,7 @@ class wavelengthCalibrateProcess(fatboyProcess):
             calibs = dict()
             headerVals = dict()
             headerVals['grism_keyword'] = fdu.grism
+            fdu.addMaskMatch(headerVals)
             properties = dict()
             properties['specmode'] = fdu.getProperty("specmode")
             properties['dispersion'] = fdu.getProperty("dispersion")
@@ -706,6 +708,7 @@ class wavelengthCalibrateProcess(fatboyProcess):
         #Look for matching grism_keyword, specmode, and dispersion
         headerVals = dict()
         headerVals['grism_keyword'] = fdu.grism
+        fdu.addMaskMatch(headerVals)
 
         properties = dict()
         properties['specmode'] = fdu.getProperty("specmode")

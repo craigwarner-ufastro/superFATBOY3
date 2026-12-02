@@ -335,13 +335,22 @@ class fatboyDataUnit:
     ## return a header value
     def getHeaderValue(self, key):
         if (key.endswith("_keyword")):
-            if (self._keywords[key] in self._header):
+            if (key in self._keywords and self._keywords[key] in self._header):
                 return self._header[self._keywords[key]]
         else:
             if (key in self._header):
                 return self._header[key]
         return None
     #end getHeaderValue
+
+    ## If the XML defines <param name="mask_keyword" .../> (the header keyword that identifies the slit mask, e.g.
+    ## MASKID for LUCI), add it to a headerVals dict so calibrations (flats, slitmasks, arclamps) are only matched
+    ## when taken with the same mask as this frame.  Does nothing if mask_keyword is not set.  Returns headerVals.
+    def addMaskMatch(self, headerVals):
+        if ('mask_keyword' in self._keywords and self.getHeaderValue('mask_keyword') is not None):
+            headerVals['mask_keyword'] = self.getHeaderValue('mask_keyword')
+        return headerVals
+    #end addMaskMatch
 
     ## Get a value from history
     def getHistory(self, key):

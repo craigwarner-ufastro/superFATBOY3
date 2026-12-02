@@ -104,6 +104,10 @@ class fatboySpectrum(fatboyDataUnit):
                 properties.update(self._slitmask_properties)
         elif (properties is None):
             properties = dict()
+        #Only match slitmasks made with the same slit mask (if mask_keyword is set)
+        if (headerVals is None):
+            headerVals = dict()
+        self.addMaskMatch(headerVals)
         #print "GET SM", shape, tagname, properties
         #Check FDU tagged property first
         if (self.hasProperty(tagname)):

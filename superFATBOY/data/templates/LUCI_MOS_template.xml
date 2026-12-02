@@ -9,7 +9,7 @@
 
         IMPORTANT: flats and arclamps must be taken through the SAME mask as the science object
         (check the MASKID header keyword).  A standard star observed through a different mask
-        has no flat, arclamp or slitmask of its own - see the note on calibStarDivide below.
+        needs its own flats (see the commented standard below).
 -->
   <dataset dir="/path/to/data/" datatype="spectrum">
     <object type="auto" subdir="object" name="obj_name" prefix="luci">
@@ -41,13 +41,40 @@
     </calib>
 
 <!-- Telluric/flux standard.  Must be declared as <calib type="standard">, not as an object.
-        Not yet supported when it was taken through a different mask than the science (see
-        calibStarDivide below).
-    <calib type="standard" subdir="stds" name="std_name" prefix="luci">
-        <index start="123" stop="125"/>
-        <property name="specmode" value="longslit"/>
+        This one was observed through its OWN mask (MASKID differs from the science), with its own
+        lamp on/off flats and darks and no arclamps.  The flats and darks are tied to the standard by
+        <object>, the standard has the tag "std" so it can have its own options (region file with
+        its one slitlet, rectify mos_mode, use_arclamps; see the commented options below), and
+        <param name="mask_keyword"> below keeps it from borrowing the science slitmask.
+        Uncomment, adjust the dir, indices and names, and also the calibStarDivide process.
+  <dataset dir="/path/to/standard/data/" datatype="spectrum">
+    <calib type="standard" subdir="object" name="std_name" prefix="luci" tag="std">
+        <index start="81" stop="84"/>
+        <property name="specmode" value="mos"/>
+        <property name="dispersion" value="horizontal"/>
+        <property name="flat_method" value="dome_on-off"/>
+    </calib>
+    <calib type="flat" subdir="flat" name="std_flat_off" prefix="luci">
+        <object><value>std_name</value></object>
+        <index start="259" stop="261"/>
+        <property name="flat_type" value="lamp_off"/>
+        <property name="flat_method" value="dome_on-off"/>
+        <property name="specmode" value="mos"/>
         <property name="dispersion" value="horizontal"/>
     </calib>
+    <calib type="flat" subdir="flat" name="std_flat_on" prefix="luci">
+        <object><value>std_name</value></object>
+        <index start="262" stop="264"/>
+        <property name="flat_type" value="lamp_on"/>
+        <property name="flat_method" value="dome_on-off"/>
+        <property name="specmode" value="mos"/>
+        <property name="dispersion" value="horizontal"/>
+    </calib>
+    <calib type="dark" subdir="darks" name="std_darks" prefix="luci">
+        <object><value>std_name</value></object>
+        <index start="297" stop="336"/>
+    </calib>
+  </dataset>
 -->
   </dataset>
 </queries>
@@ -90,6 +117,9 @@
     <!-- Example region file (the one used with the LUCI test dataset): superFATBOY/data/config/region_files/regions_luci.xml
          Copy it and replace it with your own slitlet regions. -->
     <calib name="region_file" value="/path/to/regions.xml"/>
+<!-- standard on its own mask: a region file with its one slitlet (xcenter, ycenter, width, height)
+    <calib name="region_file" value="/path/to/regions_std.xml" tag="std"/>
+-->
     <option name="trace_slitlets_individually" value="no"/>
     <option name="fit_order" value="3"/>
     <option name="flexure_correction" value="shift"/>
@@ -139,6 +169,11 @@
   <process name="rectify">
     <option name="mos_mode" value="whole_chip"/>
     <option name="use_arclamps" value="yes"/>
+<!-- standard on its own mask: a single continuum, no arclamps
+    <option name="mos_mode" value="independent_slitlets" tag="std"/>
+    <option name="mos_continuum_y_model" value="shift_only" tag="std"/>
+    <option name="use_arclamps" value="no" tag="std"/>
+-->
     <option name="drihizzle_kernel" value="point_replace"/>
     <option name="drihizzle_dropsize" value="1"/>
     <option name="mos_max_slit_width" value="10"/>
@@ -193,8 +228,8 @@
     <option name="write_calib_output" value="yes"/>
   </process>
 
-<!-- Divides each extracted spectrum by the standard star.  Leave out unless the standard was
-        taken through the science mask or a longslit with its own flat and arclamp.
+<!-- Divides each extracted spectrum by the standard star.  Leave out unless a standard is declared
+        above (through the science mask, on its own mask with its own flats, or a longslit).
   <process name="calibStarDivide">
     <option name="write_fits_table" value="yes"/>
     <option name="write_output" value="yes"/>
@@ -212,6 +247,8 @@
   <param name="gain_keyword" value="ELECGAIN"/>
   <param name="readnoise_keyword" value="ENOISE"/>
   <param name="grism_keyword" value="GRATNAME"/>
+<!-- Only match flats, slitmasks and arclamps taken through the same mask (needed for a standard on its own mask) -->
+  <param name="mask_keyword" value="MASKID"/>
   <param name="filter_keyword" value="FILTER1"/>
   <param name="object_keyword" value="OBJECT"/>
   <param name="pixscale_keyword" value="PIXSCALE"/>

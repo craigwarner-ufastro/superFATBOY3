@@ -417,6 +417,7 @@ class flatDivideSpecProcess(fatboyProcess):
         #Look for matching grism_keyword, specmode, and flat_method
         headerVals = dict()
         headerVals['grism_keyword'] = fdu.grism
+        fdu.addMaskMatch(headerVals)
 
         #If flat_selection == object_keyword, look for flats that have OBJECT keyword matching that of fdu
         if (self.getOption('flat_selection').lower() == "object_keyword"):
