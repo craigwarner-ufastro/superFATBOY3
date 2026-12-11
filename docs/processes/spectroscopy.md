@@ -491,6 +491,14 @@ positions, and steps 4-5 run as usual.
 | `wavecal_quality_thresholds` | `0.1,0.2,0.3,0.4` | RMS of each fit in **pixels** separating excellent / good / satisfactory / marginal / poor |
 | `write_plots` | `no` | Save QA plots as PNG |
 
+**When to use the vote.** On datasets where the configured guess works (MIRADAS SOS, LUCI MOS, specBench) the vote finds the same solutions
+(central 80% of the cut within 0.6 px for nearly every slitlet; a few specBench slitlets differ by 1.4-1.6 px with the guess's RMS no worse) and takes
+4-13 times longer (the search is over every scale and zero point; narrowing `wavecal_vote_scale_range` to what the instrument can do helps: `0.4,1.0` roughly halved
+MIRADAS SOS). Use it when the guess or the list intensities cannot be trusted, and preferably as a fallback (`wavecal_fallback = learned,neighbor,trend,vote,pattern,blind`)
+so it only runs for slitlets the guess cannot solve. With `wavecal_initial_method = vote` on a dataset whose guess is only marginal, add `wavecal_vote_guess_gate = primary`.
+For EXPERT (echelle) use `wavecal_echelle_2d`: the vote solved 37 of 94 orders there.
+
+
 **Per-order guesses.** `wavelength_calibration_file` points to an XML file that can give each slitlet and segment its own range and guess:
 
 ```xml
@@ -592,6 +600,7 @@ calibration.
 |---|---|---|
 | `wavecal_initial_method` | `guess` | `guess`: steps 1-3 above (configured guess, 3 brightest lines). `vote`: first the vote; if it finds no significant solution, the configured guess (now held to the fallback standard: satisfactory or better with enough lines); then the `wavecal_fallback` methods. The second pass also starts with the vote. |
 | `wavecal_vote_scale_range` | `0.33,3` | Mean dispersions searched, as factors of `wavelength_scale_guess` (its sign gives the direction). A wider range costs time and a little significance. |
+| `wavecal_vote_guess_gate` | `fallback` | How the configured guess, tried after a vote that finds nothing, is judged. `fallback`: like every fallback (satisfactory or better, enough lines). `primary`: as with `wavecal_initial_method = guess` (enough lines, dispersion near the guess, any grade), so marginal and poor solutions that guess mode keeps are not thrown away (MIRADAS SOS: 6 of 26 segments failed without it). |
 | `wavecal_vote_min_significance` | `10` | A solution is used only if its significance (below) is at least this. With mirrored or shuffled line lists (right density, no true match) the best solution on the 148 test cuts reached 6.8 at most. |
 | `wavecal_vote_use_guess_shape` | `yes` | If `wavelength_scale_guess` is a polynomial, its mean dispersion is the scale guess and its shape (not its scale) straightens the cut before the search. Echelle orders are strongly curved; once straightened, each window holds a nearly linear piece. |
 | `wavecal_fallback` | `learned,neighbor,trend,pattern,blind` | Add `vote` here (for example `learned,neighbor,trend,vote,pattern,blind`) to use the vote only for slitlets the configured guess can't solve. |

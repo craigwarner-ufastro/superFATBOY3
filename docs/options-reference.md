@@ -2,7 +2,7 @@
 
 *[Docs home](README.md)*
 
-**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.13.
+**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.15.
 Run `superFatboy3.py -list` yourself for the live list, or regenerate this file with
 `python3 docs/gen_options_reference.py`. For prose descriptions of what each process does, see the
 [process guide](processes/README.md).
@@ -1026,6 +1026,7 @@ Set in the `<parameters>` section of the XML file with `<param name="..." value=
 | `wavecal_min_lines` | `0` | Fewest lines a wavelength solution may be fit with and still be accepted (also for the first-guess match; fallback solutions always need at least this many).  0 = automatic, max(8, 2*(fit_order+1)): a fit with only fit_order+1 lines has zero residual and is graded excellent even when wrong. |
 | `wavecal_quality_thresholds` | `0.1,0.2,0.3,0.4` | RMS of each wavelength fit in PIXELS separating excellent, good, satisfactory, marginal and poor (printed per slitlet, in the qa_*.dat file and the WCQUAL header keyword) |
 | `wavecal_retry_grade` | `poor` | Once all slitlets have been tried, try the wavecal_fallback guesses again for slitlets that failed or were graded this or worse (excellent, good, satisfactory, marginal, poor, or none = only failures); a new solution replaces the old one only if it is clearly better. |
+| `wavecal_vote_guess_gate` | `fallback` | With wavecal_initial_method = vote: how the configured guess, tried after a vote that finds nothing, is judged. fallback = like every fallback (graded satisfactory or better, enough lines); primary = like wavecal_initial_method = guess (enough lines and a dispersion near the guess, any grade), which keeps the marginal and poor solutions guess mode would |
 | `wavecal_vote_min_significance` | `10` | A vote solution is used only if -log10 of the chance of matching that many peaks with list lines, times the number of hypotheses searched, is at least this |
 | `wavecal_vote_scale_range` | `0.33,3` | Range of mean dispersions searched by the vote, as factors of wavelength_scale_guess |
 | `wavecal_vote_use_guess_shape` | `yes` | If wavelength_scale_guess is a polynomial, the vote uses its shape (not its scale) to straighten the cut before searching |

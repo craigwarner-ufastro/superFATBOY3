@@ -2613,6 +2613,9 @@ class wavelengthCalibrateProcess(fatboyProcess):
                 return None
         cand = self.solveFromMatch(fdu, oned, currLines, dumPeak, idx, ctx["wclines"], ctx["wccentroids"], ctx["lineParams"], ctx["lineWidths"], ctx["linePeaks"], dummySize, dummyFlux, dummyWave, dummyOrder, fluxScale, ctx["masterWave"], flux, ctx["masterFlag"], ctx["gaussWidth"], scale, nonlinear, coeffs, min_wavelength, max_wavelength, ctx["min_lines_nonlinear"], ctx["min_threshold"], ctx["min_intensity_pct"], ctx["use_tolerance"], ctx["shift_tol"], ctx["fit_order"], ctx["pass_name"], matchedWaves)
         (rmsWave, rmsPix, quality, coverage) = self.wavecalQuality(cand["coeffs"], cand["fit_order"], cand["reflines"], cand["residLines"], npix, fdu)
+        if ("config" in guess):
+            #what primaryRejection needs to judge the configured guess (wavecal_vote_guess_gate)
+            cand.update({"guessScale": scale, "nx": npix, "fdu": fdu})
         cand.update({"label": label, "min_wavelength": min_wavelength, "max_wavelength": max_wavelength, "nonlinear": nonlinear, "coeffsGuess": coeffs, "dummySize": dummySize, "dummyOrder": dummyOrder, "masterFlux": flux, "rmsWave": rmsWave, "rmsPix": rmsPix, "quality": quality, "coverage": coverage})
         print("wavelengthCalibrateProcess::tryWavelengthGuess> Solution from "+label+": RMS "+formatNum(rmsPix)+" px ("+quality+"), "+str(len(cand["reflines"]))+" lines")
         self._log.writeLog(__name__, "Solution"+ctx["pass_name"]+fdu.getFullId()+" from "+label+": RMS "+formatNum(rmsPix)+" px ("+quality+"), "+str(len(cand["reflines"]))+" lines")
@@ -2721,11 +2724,20 @@ class wavelengthCalibrateProcess(fatboyProcess):
 
     #A solution from a fallback guess must be good to be trusted (a wrong guess can still match 3 lines in a dense
     #line list): satisfactory or better, with at least max(2*(fit_order+1), 8) lines
+    #With wavecal_initial_method = vote and wavecal_vote_guess_gate = primary, the configured guess tried after a failed
+    #vote is held to the same standard as with wavecal_initial_method = guess (primaryRejection: enough lines, dispersion
+    #near the guess) instead of this one, so a marginal solution that guess mode would keep is not thrown away.
     def acceptableFallback(self, cand):
         minLines = int(self.getOption("wavecal_min_lines", cand.get("tag")))
         if (minLines <= 0):
             minLines = max(2*(cand["fit_order"]+1), 8)
-        return (cand["quality"] in ["excellent", "good", "satisfactory"] and len(cand["reflines"]) >= minLines)
+        if (cand["quality"] in ["excellent", "good", "satisfactory"] and len(cand["reflines"]) >= minLines):
+            return True
+        if (cand.get("method") == "guess" and cand.get("guessScale") is not None and cand.get("fdu") is not None
+                and str(self.getOption("wavecal_initial_method", cand.get("tag"))).lower() == "vote"
+                and str(self.getOption("wavecal_vote_guess_gate", cand.get("tag"))).lower() == "primary"):
+            return (self.primaryRejection(cand, cand["guessScale"], cand["nx"], cand["fdu"]) is None)
+        return False
     #end acceptableFallback
 
     #Reason a solution found with the configured guess is not trusted (too few lines for the fit, or a dispersion far
@@ -3247,6 +3259,8 @@ class wavelengthCalibrateProcess(fatboyProcess):
         self._optioninfo.setdefault('wavecal_vote_scale_range', 'Range of mean dispersions searched by the vote, as factors of wavelength_scale_guess')
         self._options.setdefault('wavecal_vote_min_significance', 10)
         self._optioninfo.setdefault('wavecal_vote_min_significance', 'A vote solution is used only if -log10 of the chance of matching that many peaks with list lines,\ntimes the number of hypotheses searched, is at least this')
+        self._options.setdefault('wavecal_vote_guess_gate', 'fallback')
+        self._optioninfo.setdefault('wavecal_vote_guess_gate', 'With wavecal_initial_method = vote: how the configured guess, tried after a vote that finds nothing, is judged.\nfallback = like every fallback (graded satisfactory or better, enough lines); primary = like wavecal_initial_method = guess\n(enough lines and a dispersion near the guess, any grade), which keeps the marginal and poor solutions guess mode would')
         self._options.setdefault('wavecal_vote_use_guess_shape', 'yes')
         self._optioninfo.setdefault('wavecal_vote_use_guess_shape', 'If wavelength_scale_guess is a polynomial, the vote uses its shape (not its scale) to straighten\nthe cut before searching')
         self._options.setdefault('wavecal_max_scale_deviation', 0.5)
