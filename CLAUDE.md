@@ -406,6 +406,8 @@ ever delete output directories you created yourself, never the user's own; a run
 15-25 minutes, and can also hang on a flaky NFS mount unrelated to any code issue (check `ps -o stat`
 for kernel `D` state before assuming a bug).
 
+- **xml/verified layout (2026-12-14)**: runnable verified XMLs stay in `xml/verified/`; the `*_template.xml` copies live in `xml/verified/templates/` (re-synced from `superFATBOY/data/templates/`, which is the source of truth). The `nonlinear` option was never read by any code (original or refactor): nonlinear initial guesses come from a polynomial `wavelength_scale_guess` in the wavelength_calibration_file.
+
 ## Documentation convention (from Craig, 2026-10-02) - follow on every change
 
 - **`CHANGELOG.md` is grouped by class/module** (Framework: fatboyDatabase, fatboyLibs, gpu_drihizzle, ...;
