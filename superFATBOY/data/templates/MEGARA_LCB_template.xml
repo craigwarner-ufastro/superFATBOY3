@@ -47,7 +47,6 @@
   </process>
 
   <process name="biasSubtract">
-    <option name="prompt_for_missing_bias" value="no"/>
     <option name="write_output" value="yes"/>
     <option name="write_calib_output" value="yes"/>
     <option name="write_noisemaps" value="yes"/>

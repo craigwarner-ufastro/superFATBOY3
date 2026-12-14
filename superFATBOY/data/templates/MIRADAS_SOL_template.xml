@@ -228,7 +228,6 @@
     <option name="write_calib_output" value="yes"/>
     <option name="debug_mode" value="no"/>
     <option name="resample_to_common_scale" value="no"/>
-    <option name="nonlinear" value="yes"/>
     <option name="use_arclamps" value="yes"/>
     <option name="use_initial_guess_on_fail" value="yes"/>
     <option name="write_noisemaps" value="yes"/>

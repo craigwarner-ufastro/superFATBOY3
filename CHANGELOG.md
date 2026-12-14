@@ -497,6 +497,7 @@ the matching section here. New options are listed with their default.
   (2.3.43)
 
 ### wavelengthCalibrate
+- **Templates** (2.5.17): FISICA template parsed as invalid XML (nested comment) - fixed; ignored options removed from the templates (`nonlinear` in the MIRADAS ones, `prompt_for_missing_bias` in EXPERT/MEGARA); xml/verified templates re-synced from the packaged ones. No template or verified XML uses `wavecal_initial_method = vote` any more.
 - **Method recipes** (2.5.16): `wavecal_vote_guess_gate = none` = vote only (the configured guess is not tried after the vote), so guess only
   (`guess` + `wavecal_fallback none`), guess then vote (`guess` + `wavecal_fallback ...vote...`) and vote only (`vote` + gate `none` + fallback `none`) are each one
   setting (table in docs/processes/spectroscopy.md). The verified EXPERT XMLs (`expert_2019-11-02{,-cpu}.xml`, `EXPERT_echelle_template.xml` in xml/verified) now use

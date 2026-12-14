@@ -144,7 +144,7 @@
 -->
     <option name="sky_offsource_range" value="20"/>
 <!--
-    <!-- Example off-source list (the one used with the FISICA test dataset): superFATBOY/data/config/examples/offsource_fisica.dat -->
+    Example off-source list (the one used with the FISICA test dataset): superFATBOY/data/config/examples/offsource_fisica.dat
     <option name="sky_offsource_method" value="/path/to/fisica/data/offsource.dat"/>
 -->
     <option name="write_calib_output" value="yes"/>
