@@ -3254,13 +3254,13 @@ class wavelengthCalibrateProcess(fatboyProcess):
         self._options.setdefault('wavecal_min_lines', 0)
         self._optioninfo.setdefault('wavecal_min_lines', 'Fewest lines a wavelength solution may be fit with and still be accepted (also for the first-guess match;\nfallback solutions always need at least this many).  0 = automatic, max(8, 2*(fit_order+1)): a fit with\nonly fit_order+1 lines has zero residual and is graded excellent even when wrong.')
         self._options.setdefault('wavecal_initial_method', 'guess')
-        self._optioninfo.setdefault('wavecal_initial_method', 'How the first solution of each slitlet is found.  guess = the configured guess (wavelength_scale_guess,\nmin/max_wavelength) and the 3 brightest lines matched against the line-list template;\nvote = the line-identification vote (no reliable scale or line intensities needed; see\nwavecal_vote_*), then the configured guess judged like a fallback, then the\nwavecal_fallback methods.')
+        self._optioninfo.setdefault('wavecal_initial_method', 'How the first solution of each slitlet is found.  guess = the configured guess (wavelength_scale_guess,\nmin/max_wavelength) and the 3 brightest lines matched against the line-list template;\nvote = the line-identification vote (no reliable scale or line intensities needed; see\nwavecal_vote_*), then the configured guess judged like a fallback, then the\nwavecal_fallback methods.  Recipes: guess only = guess + wavecal_fallback none; vote only = vote +\nwavecal_vote_guess_gate none + wavecal_fallback none; guess, vote on a failure = guess + wavecal_fallback vote\n(or learned,neighbor,trend,vote,pattern,blind).')
         self._options.setdefault('wavecal_vote_scale_range', '0.33,3')
         self._optioninfo.setdefault('wavecal_vote_scale_range', 'Range of mean dispersions searched by the vote, as factors of wavelength_scale_guess')
         self._options.setdefault('wavecal_vote_min_significance', 10)
         self._optioninfo.setdefault('wavecal_vote_min_significance', 'A vote solution is used only if -log10 of the chance of matching that many peaks with list lines,\ntimes the number of hypotheses searched, is at least this')
         self._options.setdefault('wavecal_vote_guess_gate', 'fallback')
-        self._optioninfo.setdefault('wavecal_vote_guess_gate', 'With wavecal_initial_method = vote: how the configured guess, tried after a vote that finds nothing, is judged.\nfallback = like every fallback (graded satisfactory or better, enough lines); primary = like wavecal_initial_method = guess\n(enough lines and a dispersion near the guess, any grade), which keeps the marginal and poor solutions guess mode would')
+        self._optioninfo.setdefault('wavecal_vote_guess_gate', 'With wavecal_initial_method = vote: how the configured guess, tried after a vote that finds nothing, is judged.\nfallback = like every fallback (graded satisfactory or better, enough lines); primary = like wavecal_initial_method = guess\n(enough lines and a dispersion near the guess, any grade), which keeps the marginal and poor solutions guess mode would keep; none = vote only, the configured guess is not tried after the vote.\nSee also wavecal_initial_method / wavecal_fallback for guess only, vote only and guess-then-vote.')
         self._options.setdefault('wavecal_vote_use_guess_shape', 'yes')
         self._optioninfo.setdefault('wavecal_vote_use_guess_shape', 'If wavelength_scale_guess is a polynomial, the vote uses its shape (not its scale) to straighten\nthe cut before searching')
         self._options.setdefault('wavecal_max_scale_deviation', 0.5)
@@ -3488,7 +3488,11 @@ class wavelengthCalibrateProcess(fatboyProcess):
         #the fallbacks
         initialVote = (str(self.getOption("wavecal_initial_method", fdu.getTag())).lower() == "vote")
         if (initialVote):
-            fallbackMethods = ["vote", "guess"]+[m for m in fallbackMethods if m not in ["vote", "guess"]]
+            #wavecal_vote_guess_gate = none: vote only, the configured guess is not tried at all
+            if (str(self.getOption("wavecal_vote_guess_gate", fdu.getTag())).lower() == "none"):
+                fallbackMethods = ["vote"]+[m for m in fallbackMethods if m not in ["vote", "guess"]]
+            else:
+                fallbackMethods = ["vote", "guess"]+[m for m in fallbackMethods if m not in ["vote", "guess"]]
         retryGrade = str(self.getOption("wavecal_retry_grade", fdu.getTag())).lower()
         gradeRank = {"excellent": 0, "good": 1, "satisfactory": 2, "marginal": 3, "poor": 4}
         retrySet = set()
