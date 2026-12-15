@@ -1578,6 +1578,8 @@ class findSlitletProcess(fatboyProcess):
                 fdu.disable()
                 return calibs
         nslits = len(sylo)
+        #expected number of slitlets (only set when slitlet_autodetect_nslits is given)
+        nslits_ref = int(self.getOption("slitlet_autodetect_nslits", fdu.getTag()))
         self.reportLine(fdu, str(nslits)+" slitlet(s) traced"+(" (expected "+str(nslits_ref)+")" if nslits_ref > 0 else ""), status="ok" if (nslits_ref <= 0 or nslits == nslits_ref) else "warn")
         if (nslits == 0):
             print("findSlitletProcess::traceOrderCenters> ERROR: No slitlets for "+fdu.getFullId()+"! Discarding Image!")
@@ -1994,6 +1996,8 @@ class findSlitletProcess(fatboyProcess):
                 return calibs
         #Check nslits
         nslits = len(sylo)
+        #expected number of slitlets (only set when slitlet_autodetect_nslits is given)
+        nslits_ref = int(self.getOption("slitlet_autodetect_nslits", fdu.getTag()))
         self.reportLine(fdu, str(nslits)+" slitlet(s) traced"+(" (expected "+str(nslits_ref)+")" if nslits_ref > 0 else ""), status="ok" if (nslits_ref <= 0 or nslits == nslits_ref) else "warn")
         if (nslits == 0):
             print("findSlitletProcess::traceOrders> ERROR: Could not parse region file "+regFile+"! Discarding Image "+fdu.getFullId()+"!")

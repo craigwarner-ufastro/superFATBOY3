@@ -3651,7 +3651,7 @@ class wavelengthCalibrateProcess(fatboyProcess):
                                 currMask = slitmask.getData()[int(ylos[j]):int(yhis[j]+1),sxlo:sxhi] == (j+1)
                             else:
                                 currMask = slitmask.getData()[int(ylos[j]):int(yhis[j]+1),sxlo:sxhi] != 0
-                            slit *= currMask
+                            slit *= (cp.asarray(currMask) if isinstance(slit, cp.ndarray) else cp.asnumpy(currMask))
                         if (int(ylos[j]) == int(yhis[j])):
                             oned = slit.ravel()
                         elif (self._fdb.getGPUMode()):
@@ -3671,7 +3671,7 @@ class wavelengthCalibrateProcess(fatboyProcess):
                                 currMask = slitmask.getData()[sxlo:sxhi,int(ylos[j]):int(yhis[j]+1)] == (j+1)
                             else:
                                 currMask = slitmask.getData()[sxlo:sxhi,int(ylos[j]):int(yhis[j]+1)] != 0
-                            slit *= currMask
+                            slit *= (cp.asarray(currMask) if isinstance(slit, cp.ndarray) else cp.asnumpy(currMask))
                         if (int(ylos[j]) == int(yhis[j])):
                             oned = slit.ravel()
                         else:
