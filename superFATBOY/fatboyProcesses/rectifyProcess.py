@@ -1570,9 +1570,11 @@ class rectifyProcess(fatboyProcess):
         return (coeffs, fit_order)
     #end fitPooledGoodSlitsTransform
 
-    ## Coefficients (in the layout of surfaceFunction, no constant term) of the shift-only model
-    ## y_out = y_in + a_1 x + a_2 x^2 + ... for the shift parameters q = (a_1, ..., a_order).
     def shiftOnlyCoeffs(self, q, order):
+        """Coefficients, in the term layout of surfaceFunction (no constant term), of the shift-only model
+        y_out = y_in + a_1 x + a_2 x^2 + ... for the shift parameters q = (a_1 ... a_order).  The y term is fixed at 1,
+        all cross terms are 0.
+        """
         nterms = (order+1)*(order+2)//2
         coeffs = np.zeros(nterms)
         i = 0
@@ -1586,12 +1588,21 @@ class rectifyProcess(fatboyProcess):
         return coeffs
     #end shiftOnlyCoeffs
 
-    ## Fit the transformation of one MOS slit's continuum.  mode surface = a full 2-d polynomial in (x, y) (the
-    ## default, leastsq from the guess p).  mode shift_only = y_out = y_in + g(x): the trace only moves rows
-    ## along the dispersion axis and the cross-dispersion scale is held at 1.  A slit with ONE continuum has its
-    ## data at a single row, so the y terms of the 2-d fit are unconstrained and leastsq invents a scale
-    ## (e.g. 1.8, compressing a nod pair 16 px apart to 4 px); shift_only cannot.  Returns the coefficients.
     def fitSlitContinuum(self, p, x, y, out, order, mode):
+        """Fit the transformation of one MOS slit's continuum.
+
+        mode 'surface' (default): full 2-d polynomial in (x, y) by leastsq from the guess p.
+        mode 'shift_only': y_out = y_in + g(x); the trace only moves rows along the dispersion axis and the
+        cross-dispersion scale is held at 1.  A slit with ONE continuum has data at a single row, so the y terms of
+        the 2-d fit are unconstrained and leastsq invents a scale (e.g. 1.8, compressing a nod pair 16 px apart to
+        4 px); shift_only cannot.
+
+        Args:
+            p: starting coefficients.  x, y, out: trace point coordinates and target output coordinate.
+            order: polynomial order.  mode: 'surface' or 'shift_only'.
+        Returns:
+            coefficient vector in surfaceFunction layout.
+        """
         if (mode == "shift_only"):
             q = leastsq(self.shiftOnlyResiduals, np.zeros(order), args=(x, y, out, order))[0]
             return self.shiftOnlyCoeffs(q, order)
@@ -1599,6 +1610,7 @@ class rectifyProcess(fatboyProcess):
     #end fitSlitContinuum
 
     def shiftOnlyResiduals(self, q, x, y, out, order):
+        """leastsq residuals (out - model) of the shift-only model for parameters q at points (x, y)."""
         return out - surfaceFunction(self.shiftOnlyCoeffs(q, order), x, y, order)
     #end shiftOnlyResiduals
 
@@ -2694,10 +2706,20 @@ class rectifyProcess(fatboyProcess):
         return trans
     #end findOtherContinuumTransform
 
-    #Find a continuum transformation traced for another object on the same mos_continua_frames
-    #with the same slitmask (mos_continua_frames_reuse = yes): the trace would be identical, so
-    #trace the frames once per run instead of once per object.  Returns None if there is none.
     def findContinuaFramesTransform(self, fdu, obstype, calibs):
+        """mos_continua_frames_reuse = yes: find a continuum transformation already traced for another object on the same
+        mos_continua_frames and the same slitmask.  The trace would be identical, so the frames are traced once per run
+        instead of once per object (EXPERT: 22 minutes instead of 45 on one night).
+
+        Looks up a master calibration of this transform type tagged with calibs['continua_frames_key'] and the full id
+        of calibs['slitmask'].
+
+        Args:
+            fdu: frame being rectified.  obstype: 'ytrans_rect' (horizontal dispersion) or 'xtrans_rect' (vertical);
+            any other type returns None.  calibs: calibration dict.
+        Returns:
+            the calibration or None if there is none (or the key/slitmask are missing).
+        """
         contName = "ytrans_rect"
         if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
             contName = "xtrans_rect"

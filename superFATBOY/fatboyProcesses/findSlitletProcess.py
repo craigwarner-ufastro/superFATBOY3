@@ -1213,28 +1213,49 @@ class findSlitletProcess(fatboyProcess):
         self._log.writeLog(__name__, str(nrep)+" of "+str(len(edges))+" edges for "+fdu.getFullId()+" given their neighbors' shape ("+str(int((~traced).sum()))+" not traced, "+str(int(flagged.sum()))+" inconsistent).")
     #end replaceEdgesFromNeighbors
 
-    #The master flat as [dispersion, cross-dispersion] (a view, no copy)
     def dispersionFirst(self, fdu, flatData):
+        """The master flat as [dispersion, cross-dispersion] (a transposed VIEW for horizontal dispersion, no copy),
+        the layout the echelle order code works in.
+        """
         if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
             return flatData.T
         return flatData
     #end dispersionFirst
 
-    #Cross-dispersion cut at dispersion position d: median of nrows rows (img is [dispersion, cross-dispersion])
     def orderProfile(self, img, d, nrows):
+        """Cross-dispersion cut at dispersion position d: the median of nrows rows (order_peak_nrows) around it.
+
+        Args:
+            img: image as [dispersion, cross-dispersion].  d: dispersion position.  nrows: rows to median.
+        Returns:
+            1-d float64 array along the cross-dispersion axis.
+        """
         d0 = max(int(d)-nrows//2, 0)
         d1 = min(int(d)+nrows//2+1, img.shape[0])
         return np.median(np.asarray(img[d0:d1,:], dtype=np.float64), axis=0)
     #end orderProfile
 
-    #Per-pixel noise of a cut from its first differences (robust to the orders themselves)
     def cutNoise(self, cut):
+        """Per-pixel noise of a cut, from the median absolute first difference: 1.4826 x median|diff|/sqrt(2).
+        Robust to the orders themselves (they change only slowly from pixel to pixel).
+        """
         return 1.4826*np.median(np.abs(np.diff(cut)))/math.sqrt(2)
     #end cutNoise
 
-    #Edges of the order peaking at index p of the smoothed cut sm, at frac of its height above the valley floor on each
-    #side.  a, b = indices of the neighboring peaks (or search limits).  Returns (lo, hi), the last points above the level.
     def orderEdgesAt(self, sm, p, a, b, frac):
+        """Edges of the order peaking at index p of the smoothed cut sm.
+
+        Each edge is where the cut falls to `frac` of the peak's height above the valley floor on that side (the
+        minimum of the cut between the peak and the neighbor at a or b).  Walking outward from p stops at the first
+        point at or below that level or at the search limit.
+
+        Args:
+            sm: smoothed cross-dispersion cut.  p: peak index.
+            a, b: indices of the neighboring peaks (or search limits) below and above p.
+            frac: order_edge_fraction (0.1 = 10% of the height; EXPERT uses 0.4, about the FWHM).
+        Returns:
+            (lo, hi): the first and last pixel of the order.
+        """
         a = max(int(a), 0)
         b = min(int(b), len(sm)-1)
         floorLo = sm[a:p+1].min()
@@ -1248,9 +1269,19 @@ class findSlitletProcess(fatboyProcess):
         return (xl+1, xr-1)
     #end orderEdgesAt
 
-    #slitlet_autodetect_method = order_peaks: one peak per order in the smoothed cut, edges at order_edge_fraction.
-    #Returns an (n, 2) array of [lo, hi] or None.
     def findOrderPeaks(self, fdu, cut):
+        """slitlet_autodetect_method = order_peaks: one slitlet per order, from a single cross-dispersion cut.
+
+        The cut is smoothed by order_peak_smoothing (3 px) so an order's 4 blended fibers become one peak; peaks are
+        found by prominence (at least order_peak_min_sigma x the cut noise, and order_peak_min_separation px apart);
+        each order's edges come from orderEdgesAt at order_edge_fraction.  The default autodetect uses one
+        chip-wide background level, which scattered light between EXPERT's orders sits above; this does not.
+
+        Args:
+            fdu: frame (for the options).  cut: median cross-dispersion cut (order_peak_nrows rows).
+        Returns:
+            int32 array (n, 2) of [lo, hi] per order, or None if no peak is found.
+        """
         smooth = float(self.getOption("order_peak_smoothing", fdu.getTag()))
         minSigma = float(self.getOption("order_peak_min_sigma", fdu.getTag()))
         minSep = int(self.getOption("order_peak_min_separation", fdu.getTag()))
@@ -1268,9 +1299,19 @@ class findSlitletProcess(fatboyProcess):
         return np.array(slitlets, dtype=np.int32)
     #end findOrderPeaks
 
-    #slitlet_max_width: split an auto-detected slitlet wider than maxWidth at the minima between the peaks of the smoothed
-    #cut inside it, or trim it to maxWidth around its single peak.  cut = cross-dispersion cut, slitlets = (n, 2) [lo, hi].
     def capSlitletWidths(self, fdu, cut, slitlets, maxWidth):
+        """slitlet_max_width: split or trim any autodetected slitlet wider than maxWidth.
+
+        A wide slitlet is split at the minima between the peaks of the smoothed cut inside it; any piece that is
+        still too wide (or a slitlet with a single peak) is trimmed to maxWidth around its peak.  A warning is
+        logged for each change.
+
+        Args:
+            fdu: frame (options).  cut: cross-dispersion cut.  slitlets: (n, 2) array of [lo, hi].
+            maxWidth: widest slitlet allowed (pixels).
+        Returns:
+            int32 array (m, 2) of [lo, hi], m >= n.
+        """
         smooth = float(self.getOption("order_peak_smoothing", fdu.getTag()))
         minSigma = float(self.getOption("order_peak_min_sigma", fdu.getTag()))
         minSep = int(self.getOption("order_peak_min_separation", fdu.getTag()))
@@ -1307,9 +1348,18 @@ class findSlitletProcess(fatboyProcess):
         return np.array(out, dtype=np.int32)
     #end capSlitletWidths
 
-    #order_extrapolate_frame: sum of the first 2-d image of each file in a comma separated list, [dispersion, cross-dispersion].
-    #Returns None (and warns) if a file can't be read or has the wrong shape.
     def readOrderFrame(self, fdu, value, shape):
+        """order_extrapolate_frame: the sum of the first 2-d image of each file in a comma separated list, as
+        [dispersion, cross-dispersion].  Used to confirm faint orders on frames that light every order (EXPERT: the
+        two solar exposures) when the master flat is too faint at the chip ends.
+
+        Args:
+            fdu: frame (for the dispersion direction).  value: comma separated file names.
+            shape: expected image shape (that of the master flat).
+        Returns:
+            the summed image, or None (with a warning, so the master flat is used) if a file cannot be read or has no
+            2-d image of that shape.
+        """
         total = None
         for fname in value.split(","):
             fname = fname.strip()
@@ -1333,9 +1383,20 @@ class findSlitletProcess(fatboyProcess):
         return self.dispersionFirst(fdu, total)
     #end readOrderFrame
 
-    #Mean cross-dispersion profile of img [dispersion, cross-dispersion] along the trace c (one center per dispersion
-    #position), offsets -half..half, over the positions where the whole profile is on the chip.  Returns (profile, nrows).
     def profileAlongTrace(self, img, c, half, ok=None):
+        """Mean cross-dispersion profile of img along a trace.
+
+        Samples img (bilinear, scipy map_coordinates) at c - half .. c + half around the trace center c at every
+        dispersion position where the whole profile is on the chip (or where `ok` is True) and averages them.
+
+        Args:
+            img: image as [dispersion, cross-dispersion].
+            c: trace center at each dispersion position (array of length img.shape[0]), or a constant array.
+            half: half-width of the profile in pixels.
+            ok: optional boolean mask of the dispersion positions to use.
+        Returns:
+            (profile of length 2*half+1, number of rows used), or (None, 0) if no position qualifies.
+        """
         offs = np.arange(-half, half+1, dtype=np.float64)
         if (ok is None):
             ok = (c-half >= 0)*(c+half <= img.shape[1]-1)
@@ -1347,11 +1408,27 @@ class findSlitletProcess(fatboyProcess):
         return (v.mean(0), int(ok.sum()))
     #end profileAlongTrace
 
-    #order_extrapolate: predict the next order beyond each end of centers (list of fitted centers along the dispersion
-    #direction, in cross-dispersion order) from the trend of the nearest order_extrapolate_nfit, and keep it while the mean profile along the
-    #predicted trace in img shows an order.  Returns (low, high): lists of (center array, sigma, shift, rows, block rms),
-    #low going outward from the first order.
     def extrapolateOrders(self, fdu, img, centers, d0):
+        """order_extrapolate: add orders beyond both ends that are too faint for the 1-d cut.
+
+        For each side, repeatedly: predict the next order's center at every dispersion position from a polynomial
+        (order_extrapolate_degree) in order number through the nearest order_extrapolate_nfit centers; take the mean
+        cross-dispersion profile along the predicted trace and accept the order if its peak is at least
+        order_extrapolate_min_sigma sigma (noise of the mean from the per-pixel noise), the profile correlates >= 0.8 with
+        the neighbor's, the shift from the prediction is within order_trace_window, and the order is on the chip at the
+        seed position and over order_extrapolate_min_coverage of the dispersion length.  An accepted order is refined
+        (refineOrderTrace), continued past its measured blocks with its neighbors' trend, and used to predict the next
+        one; the first failure ends that side.
+
+        Args:
+            fdu: frame (options).  img: image to confirm on, [dispersion, cross-dispersion] (the master flat, or the
+                order_extrapolate_frame sum).
+            centers: fitted center array (per dispersion position) of each detected order, in cross-dispersion order.
+            d0: dispersion position of the seed (slitlet x position) where 'on the chip' is checked.
+        Returns:
+            (low, high): lists of (center array, peak sigma, shift px, rows, block rms px), the low side going
+            outward from the first order.  Empty lists if fewer than 5 centers.
+        """
         minSigma = float(self.getOption("order_extrapolate_min_sigma", fdu.getTag()))
         minCov = float(self.getOption("order_extrapolate_min_coverage", fdu.getTag()))
         smooth = float(self.getOption("order_peak_smoothing", fdu.getTag()))
@@ -1436,12 +1513,16 @@ class findSlitletProcess(fatboyProcess):
         return (found['low'], found['high'])
     #end extrapolateOrders
 
-    #order_extrapolate: correct the predicted center c of an added order.  The peak of the mean profile is measured in 32
-    #blocks along the dispersion direction within order_trace_window of the current trace, and the offsets are fit with
-    #fit_order (clipped) and added; twice, so blocks where the prediction drifted out of the window are recovered.  A faint
-    #order is tried again with 16 and then 8 longer blocks.  Returns (corrected center, rms of the block offsets about the
-    #fit, number of blocks used, (first, last) dispersion position measured); rms is None if the shape could not be measured.
     def refineOrderTrace(self, fdu, img, c, half, pn):
+        """Correct the predicted center c of an added order from the data.
+
+        Tries refineOrderTraceBlocks with 32, then 16, then 8 blocks along the dispersion (longer blocks for a
+        fainter order) until a shape could be measured.
+
+        Returns:
+            (corrected center, rms of the block offsets about the fit in px (None if the shape could not be
+            measured), number of blocks used, (first, last) dispersion position measured).
+        """
         for nb in (32, 16, 8):
             (cnew, rms, nused, drange) = self.refineOrderTraceBlocks(fdu, img, c, half, pn, nb)
             if (rms is not None):
@@ -1449,9 +1530,12 @@ class findSlitletProcess(fatboyProcess):
         return (cnew, rms, nused, drange)
     #end refineOrderTrace
 
-    #Centroid of the part of profile q above half of its peak at index j (contiguous with j).  Wide fiber orders have a
-    #flat top with one bump per fiber, where the maximum jumps between bumps but the centroid does not.
     def peakCentroid(self, q, j):
+        """Centroid of the part of profile q above half its peak, contiguous with index j.
+
+        Wide fiber orders have a flat top with one bump per fiber; the maximum jumps between bumps from block to
+        block but the half-maximum centroid does not.  Returns the centroid in pixel index units.
+        """
         a = j
         while (a > 0 and q[a-1] > 0.5*q[j]):
             a -= 1
@@ -1462,8 +1546,24 @@ class findSlitletProcess(fatboyProcess):
         return float((np.arange(a, b+1)*w).sum()/w.sum())
     #end peakCentroid
 
-    #One refineOrderTrace attempt with nb blocks
     def refineOrderTraceBlocks(self, fdu, img, c, half, pn, nb):
+        """One attempt at refining an added order's center with nb blocks along the dispersion.
+
+        Twice: measure the smoothed mean profile along the current trace in each block, find its peak within
+        order_trace_window of the trace (rejecting a peak at the window edge or below 5 sigma), take its half-maximum
+        centroid as the block's offset, fit the offsets with a fit_order polynomial in the scaled dispersion position
+        (5 passes of clipping at max(3 sigma, 0.5 px)) and add it to the trace.  The second pass recovers blocks where
+        the prediction had drifted out of the window.  Outside the measured blocks the correction is held at its end
+        values, not extrapolated.
+
+        Args:
+            img: image [dispersion, cross-dispersion].  c: predicted center per dispersion position.
+            half: profile half-width.  pn: per-pixel noise.  nb: number of blocks.
+        Returns:
+            (center, rms of the block offsets, blocks used, (first, last) dispersion position measured);
+            rms is None if too few blocks (fewer than max(fit_order+3, nb/4)) gave a peak, or the correction
+            exceeded the window.
+        """
         smooth = float(self.getOption("order_peak_smoothing", fdu.getTag()))
         win = int(self.getOption("order_trace_window", fdu.getTag()))
         order = int(self.getOption("fit_order", fdu.getTag()))
@@ -1524,10 +1624,40 @@ class findSlitletProcess(fatboyProcess):
         return (c, rms, nused, drange)
     #end refineOrderTraceBlocks
 
-    #trace_order_centers = yes: trace the center of each order (peak of the smoothed cut) along the dispersion direction,
-    #fit it, and put the edges at the order's median order_edge_fraction half-widths.  The slitlets come from a region file
-    #or the autodetect (best with slitlet_autodetect_method = order_peaks), and their centers seed the traces.
     def traceOrderCenters(self, fdu, calibs):
+        """trace_order_centers = yes: trace every order's CENTER along the dispersion, fit it, and put the slitlet edges
+        a fixed offset either side (for echelle and fiber orders, where edge tracing fails).  Replaces traceOrders /
+        traceSlitlets; same outputs (slitmask, slitlo, slithi calibs, written to findSlitlets/).
+
+        Steps:
+          1. Slitlets (orders) from a region file, or the autodetect (best with slitlet_autodetect_method =
+             order_peaks); their centers seed the traces.
+          2. Every order is followed from its seed in both directions every order_trace_step rows: the peak of the
+             smoothed cut (order_peak_nrows rows, order_peak_smoothing) is searched within order_trace_window of a
+             prediction from the last points; accepted if it is at least order_trace_min_sigma times the noise, a
+             parabola gives the sub-pixel center, and 7 misses in a row end the walk.  Points go to
+             findSlitlets/stats_<flat>.txt.  The trace is fit with a fit_order polynomial in the scaled position,
+             clipping at max(3 sigma, 0.3 px).  An order with too few points takes the median shape of its 2+2
+             nearest traced neighbors through its seed.
+          3. order_trace_extend = neighbors: past the range an order was traced over, continue it with the linear
+             trend of its two inner neighbors' shape changes (the polynomial extrapolation was 3-5 px off at the
+             chip ends).
+          4. order_extrapolate = yes: add the faint orders past both ends (extrapolateOrders).
+          5. Edge offsets: each order's median order_edge_fraction half-widths along its traced range
+             (orderEdgesAt), trimmed to slitlet_max_width; extrapolated orders take their 3 nearest detected
+             orders' offsets.  Neighbors never overlap (overlaps are split at the midpoint).
+          6. Slitmask from the edges (GPU createSlitmask or the CPU twin), gap-aware padding, the regions at each
+             slitlet's x position, per-order QA lines for the run summary, and the final window list in the log.
+
+        Slitlets are numbered in cross-dispersion order, so for EXPERT slitlet k is echelle order 162 - k.
+
+        Args:
+            fdu: frame.  calibs: dict with 'masterFlat' (and 'masterLamp' for the autodetect).
+        Returns:
+            calibs with 'slitmask', 'slitlo', 'slithi' added; the frame is disabled (and calibs returned unchanged)
+            if no region file or autodetect gives the expected slitlet count, the file extension is wrong, or no order
+            can be traced.  An existing slitmask in the output directory is reused when overwrite_files = no.
+        """
         ###*** As in traceOrders: X = dispersion direction and Y = cross-dispersion direction ***###
         masterFlat = calibs['masterFlat']
         order = int(self.getOption("fit_order", fdu.getTag()))

@@ -23,21 +23,56 @@ except Exception as ex:
 
 SPEED_OF_LIGHT = 299792.458 #km/s
 
-## Radial velocities of extracted spectra by cross-correlation with a line mask.
-# Runs after extractSpectra (and after wavelengthCalibrate, whose per-slitlet PCF solutions it uses in
-# double precision).  For each extracted spectrum (an echelle order or a slitlet) the spectrum is
-# continuum-normalized and cross-correlated with a weighted box mask; a Gaussian fit to each order's CCF
-# gives that order's RV, and a fit to the sum of the orders' CCFs gives the frame RV.  The photon-noise
-# error comes from the slope of the CCF and the extracted noise map (Bouchy et al. 2001).  The barycentric
-# correction (or, for daytime sky / solar frames, the Sun's velocity relative to the observer) comes from
-# astropy.  Writes radialVelocities/rv_<frame>.fits (header keywords, per-order table, CCFs) and a
-# per-run summary radialVelocities/rv_summary.txt.
 class radialVelocityProcess(fatboyProcess):
+    """Radial velocities of extracted spectra by cross-correlation with a line mask (superFATBOY 2.5.13).
+
+    Where it sits: after extractSpectra (and wavelengthCalibrate, whose per-slitlet polynomial solutions in the
+    header it uses).  Each extracted spectrum (one echelle order or slitlet) is continuum normalized and
+    cross-correlated with a weighted box mask.  A Gaussian fit to each order's CCF gives that order's RV; the
+    frame RV is a Gaussian fit to the inverse-variance weighted SUM of the order CCFs.  The photon-noise error is
+    Bouchy et al. (2001) from the CCF slope and the extraction noise map.  The velocity correction is the
+    barycentric correction (astropy) or, for daytime sky / solar frames, the Sun's velocity relative to the site.
+
+    Inputs: the FDU's extracted spectra (shape (nspec, npix)), the noise map 'noisemap' if present, the
+    wavelength solution in the header (PORDERxx and PCFi_Sxx, or PORDER and PCOEFF_i), SPEC_nn keywords
+    ('Slitlet N: [ylo:yhi]') to map spectra to slitlets, and a time keyword, RA/DEC (or rv_target_file) and
+    rv_site for the correction.  Outputs: radialVelocities/rv_<frame>.fits (primary header = frame header + RV
+    keywords; image extension CCF = one row per spectrum plus the summed CCF; table extension ORDERS = per-order
+    results with a NOTE saying why an order was not used), radialVelocities/rv_summary.txt (one line per frame),
+    optionally ccf_<frame>.png, and the RV keywords (see rvKeys) in the frame header.
+
+    Design choices (EXPERT, 2019 data; see CHANGELOG 2.5.13 and docs/processes/spectroscopy.md):
+      * The mask boxes are integrated EXACTLY over fractional pixels with cumulative sums, and the line set is
+        fixed across the whole velocity grid, so the CCF does not jump as lines move across pixel boundaries.
+      * The frame RV uses inverse-variance weights per order.  Weighting by line count let a few noisy blue
+        orders pull the RV by up to 0.5 km/s.
+      * Wavelengths are evaluated in float64 from the header coefficients; fatboyLibs.getWavelengthSolution is
+        float32, which rounds 6000 A to ~18 m/s.
+      * The order-mean RV (RVWMEAN) is only a consistency check; outliers are clipped in velocity (5 x MAD).
+
+    Failure behavior: execute() never fails the pipeline.  A frame with no usable order, no mask lines or a
+    failed summed fit logs an ERROR and gets no RV (and no rv_ file); frames with fewer than rv_min_orders orders
+    get RVQUAL = poor (on EXPERT these were S/N 1-3 per pixel frames, where the coarse search can lock onto a
+    noise peak).  All options are documented by superFatboy3.py -list.
+    """
     _modeTags = ["spectroscopy"]
     _datadir = os.path.dirname(inspect.getfile(superFATBOY))+"/data"
 
     ## OVERRIDE execute
     def execute(self, fdu, prevProc=None):
+        """Measure the RV of one frame and write rv_<frame>.fits, the summary line and (write_plots) the CCF plot.
+
+        Skips (returns True, writes nothing) objects matching rv_skip_objects (e.g. thar_*) and frames without
+        extracted spectra.  If the rv_ file already exists and overwrite_files = no, its RV keywords are read back
+        into the frame header instead of remeasuring.  Any exception in measureRV is logged with a traceback and the
+        frame continues through the pipeline without an RV.
+
+        Args:
+            fdu: fatboyDataUnit of an extracted spectrum frame.
+            prevProc: unused (kept for the process interface).
+        Returns:
+            True always (a missing RV is not a pipeline failure).
+        """
         print("Radial Velocity")
         print(fdu._identFull)
 
@@ -75,13 +110,20 @@ class radialVelocityProcess(fatboyProcess):
         return True
     #end execute
 
-    #Header keywords this process writes
     def rvKeys(self):
+        """Names of the header keywords this process writes (used to restore them when an existing rv_ file is reused)."""
         return ['RV', 'RVERR', 'RVRAW', 'BERV', 'RVBCTYPE', 'BJD_TDB', 'RVTIME', 'RVTKEY', 'RVFWHM', 'RVCONTR', 'RVNORD', 'RVQUAL', 'RVWMEAN', 'RVWERR', 'RVCHI2', 'RVMASK', 'RVSITE']
     #end rvKeys
 
-    #Does name match any of a comma separated list of fnmatch patterns (case insensitive)?
     def matchesAny(self, name, patterns):
+        """Does name match any of a comma separated list of fnmatch patterns (case insensitive)?
+
+        Args:
+            name: object name.
+            patterns: 'thar_*,sky' style string, or None / empty.
+        Returns:
+            True if any pattern matches; False for an empty or None list.
+        """
         if (patterns is None or str(patterns).strip() == ''):
             return False
         for p in str(patterns).split(','):
@@ -92,6 +134,7 @@ class radialVelocityProcess(fatboyProcess):
 
     ## OVERRIDE set default options here
     def setDefaultOptions(self):
+        """Register the rv_* options (and write_plots) with their defaults and _optioninfo text for superFatboy3.py -list."""
         self._options.setdefault('rv_mask', 'rv_mask_solar_R80k.dat')
         self._optioninfo.setdefault('rv_mask', 'CCF line mask: a file of wavelength (same units as the wavelength\nsolution) and weight; looked up in data/linelists if not a path.\nrv_mask_solar_R80k.dat = solar flux atlas lines at R=80000 (FGK stars).')
         self._options.setdefault('rv_mask_width', '1.0')
@@ -138,8 +181,18 @@ class radialVelocityProcess(fatboyProcess):
         self._optioninfo.setdefault('write_plots', 'Write radialVelocities/ccf_<frame>.png (summed CCF and order RVs).')
     #end setDefaultOptions
 
-    #Mask lines (wavelength, weight), read once per file
     def readMask(self, fdu):
+        """Read the CCF line mask (once per file; cached on the process).
+
+        The mask is a text file of wavelength and weight (second column; 1 if absent), '#' comments, in the same
+        units as the wavelength solution (Angstrom for EXPERT).  A name that is not an existing path is looked up in
+        superFATBOY/data/linelists.  Lines are returned sorted by wavelength, float64.
+
+        Args:
+            fdu: used only for its tag (option lookup).
+        Returns:
+            ((wavelengths, weights), basename of the mask file).
+        """
         mask = self.getOption("rv_mask", fdu.getTag())
         if (not os.access(mask, os.F_OK) and os.access(self._datadir+"/linelists/"+mask, os.F_OK)):
             mask = self._datadir+"/linelists/"+mask
@@ -155,8 +208,11 @@ class radialVelocityProcess(fatboyProcess):
         return self._maskCache[mask], os.path.basename(mask)
     #end readMask
 
-    #Header value from the wavelength calibration header, then the frame header
     def hval(self, fdu, key):
+        """Header value for key from the wavelength-calibration header first (property 'wcHeader'), then the frame header.
+
+        Returns None if neither has it.
+        """
         if (fdu.hasProperty("wcHeader") and key in fdu.getProperty("wcHeader")):
             return fdu.getProperty("wcHeader")[key]
         if (fdu.hasHeaderValue(key)):
@@ -164,8 +220,12 @@ class radialVelocityProcess(fatboyProcess):
         return None
     #end hval
 
-    #Slitlet index (0-based) of extracted spectrum j, from SPEC_nn ("Slitlet N: [ylo:yhi]")
     def spectrumSlitIndex(self, fdu, j):
+        """0-based slitlet index of extracted spectrum j.
+
+        Reads the SPEC_nn keyword ('Slitlet N: [ylo:yhi]', written by extractSpectra) so that spectra extracted
+        from only some slitlets still pair with the right wavelength solution; falls back to j if it is missing.
+        """
         v = self.hval(fdu, 'SPEC_%02d' % (j+1))
         if (v is not None):
             m = re.match(r'Slitlet (\d+):', str(v))
@@ -174,9 +234,19 @@ class radialVelocityProcess(fatboyProcess):
         return j
     #end spectrumSlitIndex
 
-    #Double precision wavelengths of slitlet islit (PORDERxx / PCFi_Sxx, or a single PORDER solution).
-    #fatboyLibs.getWavelengthSolution works in float32, which rounds 6000 A to ~18 m/s.
     def wavelengths(self, fdu, islit, npix):
+        """Double precision wavelengths of every pixel of slitlet islit, from the header polynomial.
+
+        Uses PORDERxx and PCFi_Sxx (per-slitlet solutions), or a single PORDER / PCOEFF_i solution.  Evaluated with
+        np.polyval in float64 (fatboyLibs.getWavelengthSolution is float32, which rounds 6000 A to ~18 m/s).
+
+        Args:
+            fdu: frame with the wavelength keywords.
+            islit: 0-based slitlet index.
+            npix: number of pixels along the dispersion.
+        Returns:
+            float64 array of length npix, or None if the slitlet has no (complete) solution.
+        """
         xs = np.arange(npix, dtype=np.float64)
         s = '%02d' % (islit+1)
         porder = self.hval(fdu, 'PORDER'+s)
@@ -191,8 +261,21 @@ class radialVelocityProcess(fatboyProcess):
         return np.polyval(np.array(coeffs[::-1], dtype=np.float64), xs)
     #end wavelengths
 
-    #Upper-envelope polynomial continuum: iteratively reject absorption (below) and spikes (above)
     def continuum(self, x, s, good, order):
+        """Upper-envelope polynomial continuum of one spectrum.
+
+        Fits a polynomial of the given order to the good pixels and iterates, rejecting absorption (residual below
+        -1 sigma) and spikes (above +3 sigma) with sigma = 1.4826 MAD, up to 8 times or until the selection stops
+        changing.  The fit is done on x scaled to about -1..1 so high orders stay well conditioned.
+
+        Args:
+            x: pixel coordinates.
+            s: flux (values at bad pixels are ignored).
+            good: boolean mask of pixels to fit.
+            order: polynomial order (rv_continuum_order).
+        Returns:
+            The continuum at every x, or None if fewer than order+3 good pixels remain.
+        """
         g = good.copy()
         xn = (x-x.mean())/(0.5*(x.max()-x.min()))
         p = None
@@ -209,8 +292,24 @@ class radialVelocityProcess(fatboyProcess):
         return np.polyval(p, xn)
     #end continuum
 
-    #Normalized spectrum, its variance, and wavelengths (increasing) of one extracted spectrum
     def prepareOrder(self, flux, noise, lam, trim, cont_order):
+        """Continuum normalize one extracted spectrum and build its variance and increasing wavelength axis.
+
+        Reverses the arrays if the wavelengths decrease (EXPERT orders do), masks non-finite and zero pixels and
+        rv_trim_pixels at each end, divides by the continuum, and scales the extraction noise by the same continuum.
+        Without a noise map the variance is a rough stand-in: the robust scatter (1.4826 x median absolute residual,
+        times 1.2) of the normalized spectrum about its 5-pixel running mean.
+
+        Args:
+            flux: extracted flux (npix).
+            noise: extraction noise (npix) or None.
+            lam: wavelength of each pixel (npix, float64).
+            trim: pixels ignored at each end.
+            cont_order: continuum polynomial order.
+        Returns:
+            (lam, normalized flux, variance, good mask), all increasing in wavelength, or None if fewer than a quarter
+            of the pixels are good or the continuum fit fails or is not positive.
+        """
         npix = len(flux)
         if (lam[-1] < lam[0]):
             flux = flux[::-1]
@@ -237,11 +336,25 @@ class radialVelocityProcess(fatboyProcess):
         return (lam, norm, var, good)
     #end prepareOrder
 
-    #CCF of one prepared order with the mask lines (lamL, wL) at velocities v (km/s).
-    #Each line is a box of width width_kms; its flux is integrated exactly over fractional pixels using
-    #the cumulative sum of the normalized spectrum.  Returns (ccf numerator, variance, norm, nlines),
-    #or None.  Lines are kept only if their box stays on good pixels for every velocity in v.
     def orderCCF(self, prep, lamL, wL, v, width_kms):
+        """CCF of one prepared order with the mask at the velocities v, as sums that can be combined across orders.
+
+        Each mask line is a box of width width_kms (rest wavelength shifted by the Doppler factor 1 + v/c), whose
+        flux is integrated exactly over fractional pixels using the cumulative sum of the normalized spectrum.  The
+        set of lines is fixed for the whole velocity grid: a line is kept only if it falls inside the good wavelength
+        range and its box never touches a bad pixel at any velocity in v, so the CCF does not change character from
+        step to step.  The CCF value is num/den, a weighted mean of the flux in the boxes (a dip at the true RV).
+
+        Args:
+            prep: output of prepareOrder.
+            lamL, wL: mask wavelengths and weights.
+            v: velocities (km/s, topocentric) at which to evaluate.
+            width_kms: box width in km/s.
+        Returns:
+            (num, vnum, den, nlines): num = sum_l w_l F_l, vnum = sum_l w_l^2 Var_l, den = sum_l w_l (box width
+            in pixels), each of length len(v), and the number of lines used; or None if no line qualifies.
+            Summing num, vnum and den over orders (with weights) gives the summed CCF and its variance.
+        """
         lam, norm, var, good = prep
         npix = len(lam)
         pix = np.arange(npix, dtype=np.float64)
@@ -280,8 +393,20 @@ class radialVelocityProcess(fatboyProcess):
         return (num, vnum, den, int(ok.sum()))
     #end orderCCF
 
-    #Gaussian absorption fit to a CCF: c0 - A exp(-(v-v0)^2 / 2 s^2).  Returns (v0, s, A, c0) or None.
     def fitGaussian(self, v, ccf, err):
+        """Fit an absorption Gaussian c0 - A exp(-(v - v0)^2 / (2 s^2)) to a CCF by least squares (scipy leastsq).
+
+        Starting values: v0 at the minimum, A from the median of the outer eighths of the CCF (c0), s from the
+        half-depth width.  The fit is rejected (None) if it does not converge, is non-finite, has a non-positive
+        depth, a width larger than half the velocity range, or a center outside v.
+
+        Args:
+            v: velocities (km/s).
+            ccf: CCF values.
+            err: 1-sigma error of each CCF value (scalar or array); weights the fit.
+        Returns:
+            array [v0, s, A, c0] (s > 0), or None.
+        """
         c0 = np.median(np.r_[ccf[:len(ccf)//8], ccf[-len(ccf)//8:]])
         i = np.argmin(ccf)
         A = c0-ccf[i]
@@ -300,9 +425,18 @@ class radialVelocityProcess(fatboyProcess):
         return p
     #end fitGaussian
 
-    #Photon-noise RV error from the CCF slope (Bouchy et al. 2001); the CCF is oversampled by
-    #pixel_kms/step, so the sum is scaled by step/pixel_kms (independent points ~ one pixel apart)
     def ccfError(self, v, ccf, err, pixel_kms):
+        """Photon-noise RV error from the CCF slope (Bouchy et al. 2001): sigma = 1/sqrt(sum (dCCF/dv / err)^2).
+
+        The CCF is oversampled (step much smaller than a pixel) but independent points are about one pixel apart,
+        so the sum is scaled by step/pixel_kms.
+
+        Args:
+            v: velocities, ccf: CCF values, err: their 1-sigma errors (all the same length).
+            pixel_kms: pixel size in km/s (c * median(dlambda/lambda)).
+        Returns:
+            Error in km/s (inf if the slope is zero).
+        """
         step = v[1]-v[0]
         d = np.gradient(ccf, step)
         q = np.sum((d/err)**2)*step/pixel_kms
@@ -311,8 +445,11 @@ class radialVelocityProcess(fatboyProcess):
         return 1.0/math.sqrt(q)
     #end ccfError
 
-    #Parse a list "10-75,80" (1-based) into a set of 0-based indices
     def parseOrders(self, s):
+        """Parse an order list such as '10-75,80' (1-based, inclusive ranges) into a set of 0-based slitlet indices.
+
+        Returns None for an empty or None string (meaning all orders).
+        """
         if (s is None or str(s).strip() == ''):
             return None
         out = set()
@@ -326,8 +463,17 @@ class radialVelocityProcess(fatboyProcess):
         return out
     #end parseOrders
 
-    #Observation time (astropy Time, UTC) and the keyword it came from
     def obsTime(self, fdu):
+        """Observation time of the frame as an astropy Time (UTC), and the keyword it came from.
+
+        Tries the keywords of rv_time_keyword in order; the first one present wins.  A number above 2400000 is read
+        as a JD, a smaller number as an MJD, anything else as an ISO date.  Keywords listed in rv_midpoint_keywords
+        (FCJD, the PMT flux-weighted mid exposure, for EXPERT) are used as is; any other keyword is taken as the
+        exposure start and EXPTIME/2 is added.
+
+        Returns:
+            (Time, keyword), or (None, None) if no keyword is present.
+        """
         from astropy.time import Time
         mids = [k.strip().upper() for k in str(self.getOption("rv_midpoint_keywords", fdu.getTag())).split(',')]
         for key in str(self.getOption("rv_time_keyword", fdu.getTag())).split(','):
@@ -352,8 +498,22 @@ class radialVelocityProcess(fatboyProcess):
         return None, None
     #end obsTime
 
-    #Target coordinates (SkyCoord) from rv_target_file or the header
     def targetCoord(self, fdu, t):
+        """Target coordinates as an astropy SkyCoord, and a short description of where they came from.
+
+        If rv_target_file is set (a path, or a name in data/config) and lists the object: columns are
+        name ra_deg dec_deg [pmra_cosdec pmdec (mas/yr) epoch (Julian year) [parallax (mas)]].  With proper motion
+        the position is moved to the observation time t (apply_space_motion); a missing parallax is replaced by
+        1 mas, which only matters for the (tiny) parallax part of the motion.  An object missing from the file
+        logs a warning and falls back to the header RA/DEC (rv_ra_keyword / rv_dec_keyword; degrees, or
+        hh:mm:ss / dd:mm:ss strings).
+
+        Args:
+            fdu: frame (object name, header).
+            t: observation Time (for the proper-motion epoch).
+        Returns:
+            (SkyCoord, 'target file + proper motion' | 'target file' | 'header'), or (None, None) if no coordinates.
+        """
         from astropy.coordinates import SkyCoord, Distance
         from astropy.time import Time
         import astropy.units as u
@@ -389,9 +549,20 @@ class radialVelocityProcess(fatboyProcess):
             return SkyCoord(str(ra), str(dec), unit=(u.hourangle, u.deg)), 'header'
     #end targetCoord
 
-    #Barycentric correction (km/s) and BJD_TDB, or the Sun's velocity relative to the observer for solar frames.
-    #Returns (correction, bjd, type, time, timekey, site string)
     def velocityCorrection(self, fdu):
+        """Velocity correction for a frame: barycentric, or the Sun's motion for solar frames.
+
+        The returned correction is ADDED to the measured RV (relativistically: rv = rvraw + corr + rvraw*corr/c).
+          * Frames of objects matching rv_solar_objects (sky, solar): minus the rate of change of the Sun's
+            distance from the site (astropy get_body, light-time corrected, +/-30 s), which is the velocity scattered
+            sunlight shows, so the corrected RV is ~0.
+          * Other objects: astropy's barycentric radial_velocity_correction for the coordinates from targetCoord and
+            the site (rv_site = lat,lon(east +),alt_m), plus BJD_TDB (time + light travel time).
+        No site, no time or no coordinates: a warning is logged and the RV is left topocentric (correction 0).
+
+        Returns:
+            (correction km/s, BJD_TDB or None, type string, Time or None, time keyword, site string).
+        """
         import astropy.units as u
         from astropy.coordinates import EarthLocation, get_body
         from astropy.utils import iers
@@ -423,8 +594,30 @@ class radialVelocityProcess(fatboyProcess):
         return (float(berv), float(bjd), 'barycentric ('+src+')', t, tkey, str(site))
     #end velocityCorrection
 
-    ## Measure the RV of one frame
     def measureRV(self, fdu):
+        """Measure the RV of one frame.
+
+        Steps: (1) continuum-normalize every extracted spectrum with a wavelength solution (prepareOrder), noting
+        why any are dropped; (2) unless rv_guess is given, a coarse CCF summed over all orders over +/- rv_search_range
+        km/s in 1 km/s steps gives the starting velocity (its minimum); (3) a fine CCF of every order over
+        +/- rv_window km/s in steps of rv_step, with mask lines inside rv_telluric_windows removed at every velocity;
+        (4) per order a Gaussian fit, accepted if the line count >= rv_min_lines and the contrast/noise >=
+        rv_min_ccf_snr; accepted orders enter the summed CCF with weight 1/median(err)^2; (5) a Gaussian fit to the
+        summed CCF gives the frame RV (RVRAW) and the Bouchy error; (6) the order RVs are also averaged (clipped at
+        5 x MAD about the median, never tighter than 3 x the order's own error) as a check (RVWMEAN, RVWERR,
+        RVCHI2); (7) the velocity correction is applied.
+
+        Orders that do not reach the CCF are kept as rows with a NOTE (not in rv_orders, no wavelength solution,
+        too few good pixels, no mask lines, too few lines, failed fit, low CCF S/N) so the ORDERS table always has
+        one row per extracted spectrum.  USED = 1 in the summed CCF and the order mean, 2 in the summed CCF but
+        clipped from the order mean.
+
+        Returns:
+            dict(header = RV keywords as (value, comment), v = velocities, ccfs = per-spectrum CCFs, tccf/terr = summed
+            CCF and error, rows = per-spectrum results, fit = [v0, s, A, c0] of the summed CCF, corr = correction),
+            or None (after logging an ERROR) if there is no usable order, no mask line, no order with a significant
+            CCF, or the summed fit fails.
+        """
         (lamM, wM), maskName = self.readMask(fdu)
         width = float(self.getOption("rv_mask_width", fdu.getTag()))
         step = float(self.getOption("rv_step", fdu.getTag()))
@@ -620,8 +813,14 @@ class radialVelocityProcess(fatboyProcess):
         return dict(header=hdr, v=v, ccfs=ccfs, tccf=tccf, terr=terr, rows=rows, fit=p, corr=corr)
     #end measureRV
 
-    #rv_<frame>.fits: primary header = frame header + RV keywords; CCF image (one row per spectrum, last = sum); ORDERS table
     def writeRVFile(self, fdu, rvfile, result):
+        """Write radialVelocities/rv_<frame>.fits.
+
+        Primary HDU: the frame's header (structural cards dropped) plus the RV keywords.  Extension CCF: a 2-D image,
+        one row per extracted spectrum and a last row with the summed CCF, velocity axis in CRVAL1/CDELT1 (km/s,
+        as observed, before the correction).  Extension ORDERS: the per-spectrum table (SPEC, SLIT, LAMMID, NLINES,
+        RV, RVERR, FWHM, CONTRAST, CCFSNR, USED, NOTE).  An existing file is replaced.
+        """
         outdir = os.path.dirname(rvfile)
         if (not os.access(outdir, os.F_OK)):
             os.mkdir(outdir, 0o755)
@@ -668,8 +867,12 @@ class radialVelocityProcess(fatboyProcess):
         pyfits.HDUList([prim, ccfhdu, tab]).writeto(rvfile, output_verify='silentfix')
     #end writeRVFile
 
-    #radialVelocities/rv_summary.txt: one line per frame, replaced when the frame is measured again
     def updateSummary(self, fdu, outdir, result):
+        """Add or replace this frame's line in radialVelocities/rv_summary.txt (sorted by frame name).
+
+        Columns: frame, object, BJD_TDB (or the JD (UTC) of the time if there is no barycentric correction), RV, RVERR,
+        RVRAW, BERV, FWHM, number of orders, quality, correction type.
+        """
         sfile = outdir+"/radialVelocities/rv_summary.txt"
         h = result['header']
         def g(k):
@@ -687,8 +890,10 @@ class radialVelocityProcess(fatboyProcess):
         f.close()
     #end updateSummary
 
-    #ccf_<frame>.png: summed CCF with the fit, and order RVs vs wavelength
     def plotCCF(self, fdu, outdir, result):
+        """Write radialVelocities/ccf_<frame>.png: the summed CCF with its Gaussian fit (left) and each used order's RV
+        minus the frame RV against its central wavelength (right).  Failures only log a warning.
+        """
         try:
             matplotlib.use('Agg')
             fig, ax = plt.subplots(1, 2, figsize=(11, 4))

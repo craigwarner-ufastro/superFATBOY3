@@ -569,10 +569,19 @@ class flatDivideSpecProcess(fatboyProcess):
         return calibs
     #end getCalibs
 
-    #flat_min_order_snr: set the normalized flat to 1 in slitlets/orders whose flat signal-to-noise is below minSnr, so they
-    #are not divided by noise (e.g. blue echelle orders a tungsten lamp barely lights).  The per-pixel noise is measured from
-    #differences along the dispersion direction, along which a flat is smooth; the normalized median is 1, so S/N = 1/noise.
     def unflattenFaintSlitlets(self, masterFlat, slitmask, nslits, minSnr, fdu):
+        """flat_min_order_snr: set the normalized flat to 1 in slitlets/orders whose flat signal-to-noise is below minSnr,
+        so that they are not divided by noise (e.g. blue echelle orders a tungsten lamp barely lights).
+
+        The per-pixel noise of each slitlet is 1.4826 x median|first difference along the dispersion|/sqrt(2) (a flat
+        is smooth along the dispersion); the normalized median is 1, so S/N = 1/noise.  Slitlets with fewer than 100
+        usable pixel pairs are skipped.  Each change is logged as a WARNING and a summary line is added to the run
+        summary; the master flat is updated in place (GPU or CPU data).
+
+        Args:
+            masterFlat: normalized master flat.  slitmask: slitmask calib.  nslits: number of slitlets.
+            minSnr: threshold.  fdu: frame being processed (for logging).
+        """
         data = masterFlat.getData()
         onGPU = type(data).__module__.startswith("cupy")
         flat = cp.asnumpy(data) if onGPU else np.asarray(data)

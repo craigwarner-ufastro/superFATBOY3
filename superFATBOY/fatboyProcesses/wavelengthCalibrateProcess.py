@@ -2809,12 +2809,21 @@ class wavelengthCalibrateProcess(fatboyProcess):
         f.close()
     #end writeMeasuredLines
 
-    #wavecal_echelle_2d = yes: one 2-D solution m*lambda(y, m) for all orders, starting from a stored reference
-    #(echelleWavecal.py).  Returns {slitlet index: candidate solution in the format of solveFromMatch, as a power
-    #series in pixel y} for every slitlet, or None if the 2-D fit fails or does not pass the quality gate (the
-    #slitlets are then calibrated one by one as before).
-    ## wavecal_drift_arcs: the drift-corrected solution for this frame, or None (option not set or the correction failed)
     def driftFor(self, fdu, skyFDU, calibs, prevProc):
+        """Drift-corrected 2-D echelle solution for this frame (wavecal_drift_arcs), or None.
+
+        Returns None at once if wavecal_drift_arcs is not set.  Otherwise gets the number of slitlets from the
+        slitmask (property 'nslits', else its maximum) and calls echelleDriftSolution; any exception is logged with a
+        traceback and None is returned, so the frame is then calibrated with the master solution instead.
+
+        Args:
+            fdu: frame being calibrated.
+            skyFDU: the arclamp frame whose master solution is being used.
+            calibs: calibration dict (needs 'slitmask').
+            prevProc: process before this one in the chain (used to reduce the arc frames if needed).
+        Returns:
+            (solution reference dict, coefficient vector, header keywords) or None.
+        """
         if (len(self.driftArcNames(fdu)) == 0):
             return None
         nslits = 1
@@ -2832,17 +2841,23 @@ class wavelengthCalibrateProcess(fatboyProcess):
             return None
     #end driftFor
 
-    ## wavecal_drift_arcs: the object names whose frames are arcs taken through the night, [] if none
     def driftArcNames(self, fdu):
+        """Object names listed in wavecal_drift_arcs (comma separated), the arc frames taken through the night; [] if
+        the option is unset or 'none'.
+        """
         names = self.getOption("wavecal_drift_arcs", fdu.getTag())
         if (names is None or str(names).strip().lower() in ["", "none"]):
             return []
         return [n.strip() for n in str(names).split(",") if n.strip() != ""]
     #end driftArcNames
 
-    ## The master 2-D echelle solution of the frame the wavelength solution came from: kept by echelle2DCalibrate, or read
-    ## back from its echelle2d_<id>.dat (a resumed run)
     def masterEchelleSolution(self, skyFDU):
+        """The master 2-D echelle solution (reference-format dict) of the arclamp frame the wavelength solution came from.
+
+        echelle2DCalibrate keeps it as the frame property 'echelle2d_solution'; on a resumed run (the master
+        wavelength solution is not recomputed) it is read back from wavelengthCalibrated/echelle2d_<id>.dat.
+        Returns None, with a warning, if neither exists.
+        """
         if (skyFDU.hasProperty("echelle2d_solution")):
             return skyFDU.getProperty("echelle2d_solution")
         solfile = str(self._fdb.getParam("outputdir", skyFDU.getTag()))+"/wavelengthCalibrated/echelle2d_"+skyFDU._id+".dat"
@@ -2857,8 +2872,13 @@ class wavelengthCalibrateProcess(fatboyProcess):
         return None
     #end masterEchelleSolution
 
-    ## Time of a frame for wavecal_drift_arcs: the first keyword of wavecal_drift_time_keyword found in all of the frames
     def driftTime(self, frames, tag):
+        """Times of the given frames for the drift interpolation: the first keyword in wavecal_drift_time_keyword
+        (FCJD, MJD-OBS, JD) that is present, and a number, in ALL the frames.
+
+        Returns:
+            (keyword, list of float times) or (None, None).  The unit is whatever the keyword has (days).
+        """
         for key in str(self.getOption("wavecal_drift_time_keyword", tag)).split(","):
             key = key.strip()
             if (key != "" and all([f.hasHeaderValue(key) for f in frames])):
@@ -2869,9 +2889,23 @@ class wavelengthCalibrateProcess(fatboyProcess):
         return (None, None)
     #end driftTime
 
-    ## wavecal_drift_arcs: the master 2-D solution refit to one arc frame with a low-order correction
-    ## (wavecal_drift_degree).  Cached per frame: (coefficients, lines used, robust rms) or None if it failed.
     def measureArcDrift(self, arc, sol, lineWave, nslits, calibs):
+        """Refit the master 2-D solution to one arc frame with a low-order correction (wavecal_drift_degree, default
+        a constant 0,0 = a uniform shift).  Cached per frame, including failures.
+
+        Uses the arc's own slitmask (or the calibs' if the shapes match), builds one cut per order with echelleOrderCuts
+        (wavecal_drift_cut: the MEAN across the order by default, which is what a summed extraction sees; the median
+        moves tilted ThAr lines by ~0.005 px relative to the extracted spectrum) and runs echelleWavecal.solve with
+        tolerances 0.4, 0.3 px and a +/-wavecal_drift_shift_range px search.  Rejected (None, warning) if fewer than
+        wavecal_echelle_min_fraction of the peaks are used or the robust rms exceeds wavecal_echelle_max_rms.
+
+        Args:
+            arc: arc frame.  sol: master solution (reference dict).  lineWave: sorted line-list wavelengths.
+            nslits: number of orders.  calibs: calibration dict (fallback slitmask).
+        Returns:
+            (full coefficient vector, lines used, robust rms px) or None.  The median shift from the master solution is
+            printed and logged.
+        """
         if (arc.getFullId() in self._driftCache):
             return self._driftCache[arc.getFullId()]
         tag = arc.getTag()
@@ -2915,11 +2949,26 @@ class wavelengthCalibrateProcess(fatboyProcess):
         return self._driftCache[arc.getFullId()]
     #end measureArcDrift
 
-    ## wavecal_drift_arcs: the master 2-D solution corrected for the drift at the time of this frame - its own fit if it is
-    ## an arc frame, else interpolated linearly in time between the arc objects before and after it (each the median of
-    ## its frames).  Arc frames not yet processed are run through the previous processes first.  Returns
-    ## (solution, coefficients, header keywords) or None.
     def echelleDriftSolution(self, fdu, skyFDU, calibs, nslits, prevProc):
+        """The master 2-D solution corrected for the drift at the time of this frame (wavecal_drift_arcs).
+
+        Each frame of every arc object (e.g. thar_0038 ... thar_2244, one object per THAR block) is measured with
+        measureArcDrift, first running unprocessed arc frames through the previous processes (recursivelyExecute).
+          * An arc frame uses its own fit (header WCDRARC1 = WCDRARC2 = itself, WCDRWT2 = 0).
+          * Any other frame is interpolated linearly in time between the arc objects before and after it; each arc
+            object is represented by the median coefficients and mean time of its measured frames, so a block of 5-8
+            frames averages down the ~0.0013 px frame-to-frame scatter.  A frame before the first or after the last arc
+            uses that arc alone, with a warning.
+        Header keywords returned: WCDRTKEY (time keyword), WCDRARC1/WCDRARC2 (the arcs used), WCDRWT2 (weight of the
+        second), WCDRIFT (median shift in pixels from the master solution, over 19 positions in every order).
+
+        Args:
+            fdu: frame to correct.  skyFDU: arclamp frame of the master solution.  calibs: calibration dict.
+            nslits: number of orders.  prevProc: process before this one.
+        Returns:
+            (reference dict, coefficient vector, header dict), or None (with a warning) if there is no 2-D master
+            solution, no common time keyword, or no arc frame could be measured.
+        """
         tag = fdu.getTag()
         if (not hasattr(self, "_driftCache")):
             self._driftCache = dict()
@@ -3009,10 +3058,21 @@ class wavelengthCalibrateProcess(fatboyProcess):
         return (sol, coeffs, hdr)
     #end echelleDriftSolution
 
-    ## wavecal_echelle_2d: one cut per order, the median across the order (slitmask == slitlet) at each pixel along the
-    ## dispersion (statistic = "mean": the mean, as a summed extraction sees the lines), and its arc peaks.  Returns (cuts, peaks),
-    ## None for an order not in the slitmask.
     def echelleOrderCuts(self, fdu, frame, slitmask, nslits, ylos, yhis, peakSigma, statistic="median"):
+        """One 1-d cut per order of a frame, and its arc peaks (wavecal_echelle_2d and the drift fits).
+
+        For each slitlet j (one echelle order) the pixels with slitmask == j+1 are combined across the order at every
+        position along the dispersion: the median (default), or with statistic = 'mean' the mean (what a summed
+        extraction sees).  Horizontal dispersion is transposed first so the dispersion runs along axis 0.
+        Peaks come from echelleWavecal.findPeaks at peakSigma.
+
+        Args:
+            fdu: frame (for the dispersion direction).  frame: frame holding the data to cut (e.g. the arc).
+            slitmask: slitmask FDU.  nslits, ylos, yhis: slitlet count and ranges (from findRegions).
+            peakSigma: peak detection threshold (noise units).  statistic: 'median' or 'mean'.
+        Returns:
+            (cuts, peaks): lists of length nslits; None for an order with no pixels in the slitmask.
+        """
         data = frame.getData(force_cpu=True)
         sm = slitmask.getData(force_cpu=True)
         if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
@@ -3042,6 +3102,28 @@ class wavelengthCalibrateProcess(fatboyProcess):
     #end echelleOrderCuts
 
     def echelle2DCalibrate(self, fdu, skyFDU, slitmask, nslits, ylos, yhis, doIndividualSlitlets, line_list):
+        """One 2-D solution m*lambda(y, m) for all orders of an echelle arc (wavecal_echelle_2d = yes), returned as
+        per-slitlet candidate solutions in the format wavelengthCalibrate's slitlet loop uses.
+
+        Needs a MOS slitmask with one slitlet per order and calibrate_slitlets_individually = yes.  Reads the
+        reference solution (wavecal_echelle_reference, a path or a name in data/config) and the line list, cuts every
+        order (echelleOrderCuts), and runs echelleWavecal.solve with the wavecal_echelle_* options (by default only a
+        (2,1) correction to the reference is fit, so the unlit red orders keep the reference's shape).  The solution is
+        accepted only if at least wavecal_echelle_min_fraction of the peaks are used and the robust rms is below
+        wavecal_echelle_max_rms px.  This night's solution is kept as the frame property 'echelle2d_solution' (for the
+        drift fits) and written to wavelengthCalibrated/echelle2d_<id>.dat in the reference format.
+
+        Each order's candidate holds its lines, the exact per-order power series in pixel y (orderPolynomial), and
+        the usual QA (rms, grade, coverage).  Orders with fewer than wavecal_echelle_min_order_lines lines get the
+        2-D solution but are graded at best 'marginal' ('poor' if a full fit extrapolates to them).
+
+        Args:
+            fdu: frame being calibrated.  skyFDU: the arc frame.  slitmask: slitmask FDU.  nslits, ylos, yhis: slitlets.
+            doIndividualSlitlets: calibrate_slitlets_individually.  line_list: line list file.
+        Returns:
+            {slitlet index: candidate dict}, or None (after an ERROR) if the preconditions fail, the reference or
+            line list cannot be read, or the fit is rejected; the caller then calibrates the orders one by one.
+        """
         tag = fdu.getTag()
         if (slitmask is None or not doIndividualSlitlets or nslits < 2):
             print("wavelengthCalibrateProcess::echelle2DCalibrate> ERROR: wavecal_echelle_2d needs MOS data with calibrate_slitlets_individually = yes (one slitlet per order) for "+fdu.getFullId()+"!  Calibrating the orders one by one.")
