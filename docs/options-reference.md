@@ -2,7 +2,7 @@
 
 *[Docs home](README.md)*
 
-**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.16.
+**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.21.
 Run `superFatboy3.py -list` yourself for the live list, or regenerate this file with
 `python3 docs/gen_options_reference.py`. For prose descriptions of what each process does, see the
 [process guide](processes/README.md).
@@ -641,6 +641,7 @@ Set in the `<parameters>` section of the XML file with `<param name="..." value=
 | `create_calib_only` | `no` |  |
 | `rv_continuum_order` | `5` | Polynomial order of the upper-envelope continuum fit per spectrum. |
 | `rv_dec_keyword` | `DEC` | Header keyword for the target Dec (degrees or dd:mm:ss). |
+| `rv_error_floor` | `5` | Floor (m/s) for the reported error RVEFF = max(RVERR photon, RVWERR order scatter, floor). EXPERT repeat observations scatter 3-30 x the photon error on faint stars and ~3-5 m/s on bright ones. |
 | `rv_guess` | `None` | Starting RV (km/s, topocentric, i.e. as observed).  Default: found by a coarse CCF over +/- rv_search_range. |
 | `rv_mask` | `rv_mask_solar_R80k.dat` | CCF line mask: a file of wavelength (same units as the wavelength solution) and weight; looked up in data/linelists if not a path. rv_mask_solar_R80k.dat = solar flux atlas lines at R=80000 (FGK stars). |
 | `rv_mask_width` | `1.0` | Width of each mask box in km/s (about one pixel at R=80000). |

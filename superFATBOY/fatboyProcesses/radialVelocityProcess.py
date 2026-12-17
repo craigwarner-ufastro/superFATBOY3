@@ -112,7 +112,7 @@ class radialVelocityProcess(fatboyProcess):
 
     def rvKeys(self):
         """Names of the header keywords this process writes (used to restore them when an existing rv_ file is reused)."""
-        return ['RV', 'RVERR', 'RVRAW', 'BERV', 'RVBCTYPE', 'BJD_TDB', 'RVTIME', 'RVTKEY', 'RVFWHM', 'RVCONTR', 'RVNORD', 'RVQUAL', 'RVWMEAN', 'RVWERR', 'RVCHI2', 'RVMASK', 'RVSITE']
+        return ['RV', 'RVERR', 'RVRAW', 'BERV', 'RVBCTYPE', 'BJD_TDB', 'RVTIME', 'RVTKEY', 'RVFWHM', 'RVCONTR', 'RVNORD', 'RVQUAL', 'RVWMEAN', 'RVWERR', 'RVEFF', 'RVCHI2', 'RVMASK', 'RVSITE']
     #end rvKeys
 
     def matchesAny(self, name, patterns):
@@ -177,6 +177,8 @@ class radialVelocityProcess(fatboyProcess):
         self._optioninfo.setdefault('rv_dec_keyword', 'Header keyword for the target Dec (degrees or dd:mm:ss).')
         self._options.setdefault('rv_target_file', None)
         self._optioninfo.setdefault('rv_target_file', 'Optional table: object ra_deg dec_deg [pmra pmdec (mas/yr) epoch\n(yr) parallax (mas)].  Overrides the header coordinates and applies\nproper motion (tau Ceti moves 30" in 20 yr: ~4 m/s in the correction).')
+        self._options.setdefault('rv_error_floor', '5')
+        self._optioninfo.setdefault('rv_error_floor', 'Floor (m/s) for the reported error RVEFF = max(RVERR photon, RVWERR order scatter, floor).\nEXPERT repeat observations scatter 3-30 x the photon error on faint stars and ~3-5 m/s on bright ones.')
         self._options.setdefault('write_plots', 'no')
         self._optioninfo.setdefault('write_plots', 'Write radialVelocities/ccf_<frame>.png (summed CCF and order RVs).')
     #end setDefaultOptions
@@ -794,6 +796,8 @@ class radialVelocityProcess(fatboyProcess):
         hdr['RVQUAL'] = ('good' if len(used) >= min_orders else 'poor', 'poor = fewer than rv_min_orders orders')
         hdr['RVWMEAN'] = (wm+corr+wm*corr/SPEED_OF_LIGHT, 'weighted mean of the order RVs (km/s)')
         hdr['RVWERR'] = (werr, 'its error, scaled by sqrt(reduced chi2) (km/s)')
+        floor = float(self.getOption("rv_error_floor", fdu.getTag()))/1000.0
+        hdr['RVEFF'] = (max(rverr, werr, floor), 'adopted error: max(RVERR, RVWERR, rv_error_floor) (km/s)')
         hdr['RVCHI2'] = (chi2, 'reduced chi2 of the order RVs')
         hdr['RVMASK'] = (maskName, 'CCF line mask')
         if (site != ''):
@@ -871,21 +875,21 @@ class radialVelocityProcess(fatboyProcess):
         """Add or replace this frame's line in radialVelocities/rv_summary.txt (sorted by frame name).
 
         Columns: frame, object, BJD_TDB (or the JD (UTC) of the time if there is no barycentric correction), RV, RVERR,
-        RVRAW, BERV, FWHM, number of orders, quality, correction type.
+        RVEFF, RVRAW, BERV, FWHM, number of orders, quality, correction type.
         """
         sfile = outdir+"/radialVelocities/rv_summary.txt"
         h = result['header']
         def g(k):
             return h[k][0] if k in h else float('nan')
-        line = "%-32s %-14s %16.6f %12.5f %9.5f %12.5f %10.5f %8.3f %4d %-4s %-s\n" % (fdu.getFullId(), str(fdu._id), g('BJD_TDB') if 'BJD_TDB' in h else g('RVTIME'),
-                g('RV'), g('RVERR'), g('RVRAW'), g('BERV'), g('RVFWHM'), g('RVNORD'), h['RVQUAL'][0], h['RVBCTYPE'][0])
+        line = "%-32s %-14s %16.6f %12.5f %9.5f %9.5f %12.5f %10.5f %8.3f %4d %-4s %-s\n" % (fdu.getFullId(), str(fdu._id), g('BJD_TDB') if 'BJD_TDB' in h else g('RVTIME'),
+                g('RV'), g('RVERR'), g('RVEFF'), g('RVRAW'), g('BERV'), g('RVFWHM'), g('RVNORD'), h['RVQUAL'][0], h['RVBCTYPE'][0])
         lines = []
         if (os.access(sfile, os.F_OK)):
             lines = [l for l in open(sfile) if not l.startswith('#') and l.split()[0] != fdu.getFullId()]
         lines.append(line)
         lines.sort()
         f = open(sfile, 'w')
-        f.write("#frame object BJD_TDB(or JD_UTC if uncorrected) RV(km/s) RVERR RVRAW BERV FWHM norders quality correction\n")
+        f.write("#frame object BJD_TDB(or JD_UTC if uncorrected) RV(km/s) RVERR RVEFF RVRAW BERV FWHM norders quality correction\n")
         f.writelines(lines)
         f.close()
     #end updateSummary

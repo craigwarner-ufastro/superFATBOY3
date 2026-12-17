@@ -893,6 +893,7 @@ RV; the frame itself is not disabled. Frames with fewer than `rv_min_orders` acc
 | `rv_min_lines` | `5` | Minimum mask lines for an order |
 | `rv_min_ccf_snr` | `5` | Minimum CCF contrast / noise for an order |
 | `rv_min_orders` | `10` | Frames with fewer accepted orders get `RVQUAL = poor` and a warning |
+| `rv_error_floor` | `5` | Floor (m/s) for `RVEFF` = max(`RVERR`, `RVWERR`, floor), the error to use in time series |
 | `rv_orders` | all | Slitlets/orders to use, 1-based (`10-75,80`) |
 | `rv_telluric_windows` | O2 and H2O bands | Observed `lo:hi` ranges where mask lines are dropped; `none` keeps all |
 | `rv_skip_objects` | none | Objects to skip (wildcards), e.g. `thar_*` for arcs reduced as objects |
@@ -905,7 +906,7 @@ RV; the frame itself is not disabled. Frames with fewer than `rv_min_orders` acc
 | `write_plots` | `no` | `radialVelocities/ccf_*.png`: summed CCF with the fit and order RVs vs wavelength |
 
 Output: `radialVelocities/rv_*.fits` (primary header = the frame header plus `RV`, `RVERR`, `RVRAW`, `BERV`, `RVBCTYPE`,
-`BJD_TDB`, `RVTIME`, `RVTKEY`, `RVFWHM`, `RVCONTR`, `RVNORD`, `RVWMEAN`, `RVWERR`, `RVCHI2`, `RVMASK`, `RVSITE`; extension
+`BJD_TDB`, `RVTIME`, `RVTKEY`, `RVFWHM`, `RVCONTR`, `RVNORD`, `RVWMEAN`, `RVWERR`, `RVEFF`, `RVCHI2`, `RVMASK`, `RVSITE`; extension
 `CCF` = one row per spectrum plus the summed CCF, velocity axis in `CRVAL1`/`CDELT1`, as observed; extension `ORDERS` = the
 per-order table) and `radialVelocities/rv_summary.txt` (one line per frame). The RV keywords are also added to the frame's
 header. The process does not change the data.
