@@ -2,7 +2,7 @@
 
 *[Docs home](README.md)*
 
-**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.21.
+**This file is generated.** It is a snapshot of `superFatboy3.py -list` for superFATBOY v2.5.22.
 Run `superFatboy3.py -list` yourself for the live list, or regenerate this file with
 `python3 docs/gen_options_reference.py`. For prose descriptions of what each process does, see the
 [process guide](processes/README.md).
@@ -367,6 +367,7 @@ Set in the `<parameters>` section of the XML file with `<param name="..." value=
 | Option | Default | Notes |
 |---|---|---|
 | `autodetect_peak_local_max` | `no` | For fiber data such as MEGARA, use peak local max to find fiber locations |
+| `autodetect_use_threshold` | `no` | For data with tiny gaps between slitlets, use a threshold value to determine where gaps between slitlets are located. |
 | `background_boxcar_width` | `25` | Width in pixels of the boxcar used to subtract off background level in 1-d cut.  Should be just under 2 x slit width. |
 | `boundary` | `10` | Width in pixels of a boundary to not attempt to fit at the edges of each segment.  Should be 100 for MIRADAS. |
 | `create_calib_only` | `no` |  |
@@ -429,6 +430,8 @@ Set in the `<parameters>` section of the XML file with `<param name="..." value=
 | `slitlet_validity_min_arc_corr` | `0.9` | When a master arclamp is used (slitlet_autodetect_source = arclamp or both), also flag a slitlet as invalid if the mean correlation between its adjacent arclamp rows is below this. 0 = disable. |
 | `spline_smoothing` | `-1` | For fit_function=spline only: smoothing factor (scipy UnivariateSpline's s). -1 (default) = let scipy pick its own default smoothing.  Larger values smooth more (fewer, gentler wiggles); 0 = interpolate every point exactly (no smoothing at all). |
 | `subtract_background_level` | `no` | Subtract a running boxcar min from the 1-d cut	before attempting to find slitlets |
+| `threshold_is_pct` | `yes` | Is the threshold given in pct of max value or an absolute level |
+| `threshold_value` | `0.01` | Value for autodetect_use_threshold |
 | `trace_order_centers` | `no` | Set to yes for echelle or fiber orders: instead of tracing each slitlet's two edges, trace the center (peak of the smoothed cut) of each order every order_trace_step pixels, fit it with fit_order (with clipping), and set the edges at a constant offset from it, measured as the order's median order_edge_fraction half-widths.  An order with too few trace points takes the median shape of its neighbors.  Takes precedence over trace_slitlets_individually. Best with slitlet_autodetect_method = order_peaks. |
 | `trace_peak_local_max` | `no` | Set to yes for MEGARA or other fiber data np.where the curvature changes between fibers |
 | `trace_slitlets_individually` | `yes` | Set to yes for echelle spectra np.where the curvature changes between slitlets. |
