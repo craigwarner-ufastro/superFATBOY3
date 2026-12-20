@@ -103,11 +103,12 @@ class radialVelocityProcess(fatboyProcess):
         if (result is None):
             return True
         try:
-            fdu.updateHeader(result['header'])
+            #Files first, frame header last: a failed write must not leave RV keywords in the header with no rv_ file or summary row behind them
             self.writeRVFile(fdu, rvfile, result)
             self.updateSummary(fdu, outdir, result)
             if (self.getOption("write_plots", fdu.getTag()).lower() == "yes" and usePlot):
                 self.plotCCF(fdu, outdir, result)
+            fdu.updateHeader(result['header'])
         except Exception as ex:
             #A failed write must not disable the frame and lose its extracted spectrum
             print("radialVelocityProcess::execute> ERROR: could not write the RV results for "+fdu.getFullId()+": "+str(ex))
@@ -415,7 +416,8 @@ class radialVelocityProcess(fatboyProcess):
         Returns:
             array [v0, s, A, c0] (s > 0), or None.
         """
-        c0 = np.median(np.r_[ccf[:len(ccf)//8], ccf[-len(ccf)//8:]])
+        nedge = max(len(ccf)//8, 1)
+        c0 = np.median(np.r_[ccf[:nedge], ccf[-nedge:]])
         i = np.argmin(ccf)
         A = c0-ccf[i]
         if (not np.isfinite(A) or A <= 0):
@@ -891,7 +893,14 @@ class radialVelocityProcess(fatboyProcess):
                 g('RV'), g('RVERR'), g('RVEFF'), g('RVRAW'), g('BERV'), g('RVFWHM'), g('RVNORD'), h['RVQUAL'][0], h['RVBCTYPE'][0])
         lines = []
         if (os.access(sfile, os.F_OK)):
-            lines = [l for l in open(sfile) if l.strip() != '' and not l.startswith('#') and l.split()[0] != fdu.getFullId()]
+            for l in open(sfile):
+                if (l.strip() == '' or l.startswith('#') or l.split()[0] == fdu.getFullId()):
+                    continue
+                fields = l.split()
+                if (len(fields) == 11):
+                    #Rows written before 2.5.21 have no RVEFF column: insert nan after RVERR so the columns line up
+                    l = " ".join(fields[:5]+['nan']+fields[5:])+"\n"
+                lines.append(l)
         lines.append(line)
         lines.sort()
         f = open(sfile, 'w')

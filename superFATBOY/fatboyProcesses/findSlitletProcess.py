@@ -3268,7 +3268,8 @@ class findSlitletProcess(fatboyProcess):
             if ('masterLamp' in calibs):
                 lampData = calibs['masterLamp'].getData(force_cpu=True)
             (sylo, syhi, slitx, slitw) = self.autoDetectSlitlets(fdu, masterFlat.getData(force_cpu=True).copy(), normal=isNormalized, lampData=lampData)
-            xinit = slitx[0]
+            if (len(slitx) > 0):
+                xinit = slitx[0]
 
             nslits = len(sylo)
             nslits_ref = int(self.getOption("slitlet_autodetect_nslits", fdu.getTag()))
