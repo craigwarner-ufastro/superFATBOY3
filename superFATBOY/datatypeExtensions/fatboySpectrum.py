@@ -74,6 +74,7 @@ class fatboySpectrum(fatboyDataUnit):
         self._keywords.setdefault('ut_keyword',['UT', 'UTC', 'NOCUTC'])
     #end addKeywords
 
+    #Debugging aid: print every slitmask this frame and the database know about
     def printAllSlitmasks(self):
         print("PRINTING SLITMASKS")
         for key in self._properties:
@@ -103,6 +104,10 @@ class fatboySpectrum(fatboyDataUnit):
                 properties.update(self._slitmask_properties)
         elif (properties is None):
             properties = dict()
+        #Only match slitmasks made with the same slit mask (if mask_keyword is set)
+        if (headerVals is None):
+            headerVals = dict()
+        self.addMaskMatch(headerVals)
         #print "GET SM", shape, tagname, properties
         #Check FDU tagged property first
         if (self.hasProperty(tagname)):
@@ -312,7 +317,7 @@ class fatboySpectrum(fatboyDataUnit):
         if (slitmask is None):
             return fatboyDataUnit.renormalize(self, bpm=bpm)
         #Slitmask is not None here
-        nslits = slitmask.getData().max()
+        nslits = int(slitmask.getData().max())
         if (bpm is None):
             if (self._gpumode):
                 #normalizeMOSFlat will update data and noisemap in FDU
@@ -349,7 +354,9 @@ class fatboySpectrum(fatboyDataUnit):
             trans = False
             if (self.dispersion == fatboySpectrum.DISPERSION_VERTICAL):
                 trans = True
-            medians = gpumedianS(self.getData()*(1-bpm), slitmask.getData(), nslits, nonzero=True, trans=trans)
+            data = cp.asarray(self.getData())
+            bpm = cp.asarray(bpm)
+            medians = gpumedianS(data*(1-bpm), slitmask.getData(), nslits, nonzero=True, trans=trans)
         else:
             #CPU median kernel
             kernel = fatboyclib.median
@@ -443,8 +450,7 @@ class fatboySpectrum(fatboyDataUnit):
             if (not data.dtype.isnative):
                 #Byteswap
                 data = data.byteswap()
-                data = data.newbyteorder('<')
-                data.dtype.newbyteorder('<')
+                data = data.view(data.dtype.newbyteorder('<'))
             self.setSlitmask(data, pname=pname, tagname=tag)
             image.close()
             return
@@ -455,8 +461,7 @@ class fatboySpectrum(fatboyDataUnit):
             if (not data.dtype.isnative):
                 #Byteswap
                 data = data.byteswap()
-                data = data.newbyteorder('<')
-                data.dtype.newbyteorder('<')
+                data = data.view(data.dtype.newbyteorder('<'))
             slitmask = self._fdb.addNewSlitmask(self, data, pname)
             image.close()
             return

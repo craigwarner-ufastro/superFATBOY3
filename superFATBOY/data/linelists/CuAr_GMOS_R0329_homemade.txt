@@ -1,0 +1,86 @@
+#Cleaned by makeLineList.py 2026-10-08 from CuAr_GMOS_R0329_homemade.txt with measured_lines_mlamp-GG455_G0329-580_R0329_1_CuAr.dat:
+#lines with |offset| >= 0.30 px over >= 3 fits at >= 3.0 sigma flagged -1 (24 of 69 lines tested).
+#Units: Angstrom.  superFATBOY is unit agnostic: give min_wavelength, max_wavelength and wavelength_scale_guess in the same units as this list.
+#Homemade CuAr list used with the GMOS-S R0329 test dataset (Tahlia's data, B600/GG455), 80 lines, 3959-7140 A.  Columns: wavelength, relative intensity.
+#Columns: wavelength, relative intensity, flag (-1 = not used in the fit: its measured position is consistently off, so its list wavelength is suspect).
+#Air/vacuum was not recorded and the absolute scale has not been verified (Gemini's CuAr_GMOS.dat is incomplete for this lamp).
+3959.08	5.24	0
+4047.69	8.28	0
+4168.24	7.04	-1	# flagged: offset +0.34 px over 10 fits
+4179.57	13.15	0
+4198.12	1.03	0
+4212.54	1.02	0
+4247.58	1.12	0
+4258.91	1.02	0
+4300.12	4.63	-1	# flagged: offset -0.32 px over 14 fits
+4311.46	1.25	0
+4331.03	1.09	0
+4371.22	1.04	0
+4411.40	2.16	0
+4477.34	1.06	-1	# flagged: offset +0.35 px over 16 fits
+4525.76	1.02	0
+4538.13	1.46	0
+4559.77	1.02	0
+4577.28	1.03	0
+4618.49	2.69	0
+4655.59	1.16	0
+4706.07	1.05	0
+4720.50	4.45	-1	# flagged: offset +0.52 px over 18 fits
+4734.92	1.02	0
+4749.35	1.07	0
+4798.80	1.02	0
+4816.32	1.17	0
+4935.84	1.15	0
+5012.08	1.08	0
+5276.87	1.07	0
+5308.81	1.02	0
+5387.12	1.02	0
+5398.45	1.01	0
+5482.94	1.02	0
+5525.18	1.04	-1	# flagged: offset +0.32 px over 28 fits
+5583.91	1.02	-1	# flagged: offset -0.31 px over 13 fits
+5594.22	1.03	-1	# flagged: offset -1.08 px over 13 fits
+5640.58	1.03	-1	# flagged: offset -0.39 px over 4 fits
+5657.07	1.06	0
+5668.40	1.15	0
+5773.49	1.04	-1	# flagged: offset +0.34 px over 18 fits
+5791.01	1.08	0
+5815.74	1.06	-1	# flagged: offset -0.74 px over 28 fits
+5843.55	1.02	0
+5870.34	1.02	0
+5934.22	1.01	0
+5968.22	1.03	0
+6018.71	1.02	0
+6056.83	1.12	-1	# flagged: offset +2.60 px over 19 fits
+6104.23	1.11	0
+6139.26	1.04	0
+6153.68	1.10	0
+6207.26	1.02	-1	# flagged: offset +0.97 px over 6 fits
+6218.59	1.10	0
+6262.90	1.03	-1	# flagged: offset +0.91 px over 21 fits
+6274.23	1.02	-1	# flagged: offset +0.32 px over 19 fits
+6294.84	1.02	-1	# flagged: offset +0.71 px over 20 fits
+6468.96	1.03	-1	# flagged: offset +0.43 px over 23 fits
+6501.93	1.05	-1	# flagged: offset +0.58 px over 30 fits
+6536.97	1.11	0
+6563.75	1.08	0
+6575.09	1.03	-1	# flagged: offset -0.30 px over 16 fits
+6583.33	1.04	0
+6638.97	1.02	0
+6668.85	1.05	0
+6714.18	1.07	-1	# flagged: offset +0.39 px over 27 fits
+6722.43	1.03	-1	# flagged: offset +0.36 px over 19 fits
+6768.79	1.12	0
+6801.76	1.02	0
+6831.64	1.02	0
+6849.16	1.08	0
+6857.40	3.30	0
+6881.10	1.02	0
+6891.40	1.08	-1	# flagged: offset -0.80 px over 3 fits
+6934.67	1.16	0
+6977.95	3.41	0
+7008.86	1.09	0
+7018.13	1.17	-1	# flagged: offset -0.61 px over 26 fits
+7043.89	1.03	-1	# flagged: offset -0.36 px over 10 fits
+7090.25	1.17	0
+7139.71	1.16	-1	# flagged: offset +1.06 px over 12 fits

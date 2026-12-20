@@ -1,3 +1,4 @@
+import numpy as np
 from superFATBOY.fatboyCalib import fatboyCalib
 from superFATBOY.fatboyDataUnit import fatboyDataUnit
 from superFATBOY.fatboyImage import fatboyImage
@@ -95,14 +96,21 @@ class alignStackProcess(fatboyProcess):
             triangles_atol = float(self.getOption('triangles_atol', fdu.getTag()))
             triangles_rtol = float(self.getOption('triangles_rtol', fdu.getTag()))
             max_stars = None
-            if (self.getOption('triangles_max_stars', fdu.getTag()) is not None):
-                max_stars = int(self.getOption('triangles_max_stars', fdu.getTag()))
+            maxStarsOpt = self.getOption('triangles_max_stars', fdu.getTag())
+            if (maxStarsOpt is not None and str(maxStarsOpt).lower() not in ('none', 'all', '0')):
+                max_stars = int(maxStarsOpt)
             debug_plots = False
             if (self.getOption('triangles_debug_plots', fdu.getTag()).lower() == "yes"):
                 debug_plots = True
             triangles_min_angle = float(self.getOption('triangles_min_angle', fdu.getTag()))
             triangles_max_angle = float(self.getOption('triangles_max_angle', fdu.getTag()))
             triangles_sigma = float(self.getOption('triangles_sigma', fdu.getTag()))
+            triangles_chain = self.getOption('triangles_chain_overlapping_frames', fdu.getTag()).lower() == 'yes'
+            triangles_verify = self.getOption('triangles_verify', fdu.getTag()).lower() == 'yes'
+            triangles_min_stars = int(self.getOption('triangles_min_stars', fdu.getTag()))
+            triangles_min_significance = float(self.getOption('triangles_min_significance', fdu.getTag()))
+            triangles_match_radius = float(self.getOption('triangles_match_radius', fdu.getTag()))
+            triangles_remove_stationary = self.getOption('triangles_remove_stationary', fdu.getTag()).lower() == 'yes'
             triangles_use_sigma_clipping = False
             if (self.getOption('triangles_use_sigma_clipping', fdu.getTag()).lower() == 'yes'):
                 triangles_use_sigma_clipping = True
@@ -110,19 +118,39 @@ class alignStackProcess(fatboyProcess):
             outdir = str(self._fdb.getParam("outputdir", fdu.getTag()))
             if (not os.access(outdir+"/alignedStacked", os.F_OK)):
                 os.mkdir(outdir+"/alignedStacked",0o755)
-            shifts = triregister_method(frameList, xcenter=xcenter, ycenter=ycenter, xboxsize=xboxsize, yboxsize=yboxsize, refframe=refframe, log=self._log, sepDetectThresh=sepDetectThresh, method=trimethod, min_angle=triangles_min_angle, max_angle=triangles_max_angle, max_stars=max_stars, doplots=debug_plots, plotdir=outdir+"/alignedStacked/", atol=triangles_atol, rtol=triangles_rtol, sigma_clipping=triangles_use_sigma_clipping, sig_to_clip=triangles_sigma)
+            shifts = triregister_method(frameList, xcenter=xcenter, ycenter=ycenter, xboxsize=xboxsize, yboxsize=yboxsize, refframe=refframe, log=self._log, sepDetectThresh=sepDetectThresh, method=trimethod, min_angle=triangles_min_angle, max_angle=triangles_max_angle, max_stars=max_stars, doplots=debug_plots, plotdir=outdir+"/alignedStacked/", atol=triangles_atol, rtol=triangles_rtol, sigma_clipping=triangles_use_sigma_clipping, sig_to_clip=triangles_sigma, chain_overlapping_frames=triangles_chain, verify=triangles_verify, min_stars=triangles_min_stars, min_significance=triangles_min_significance, match_radius=triangles_match_radius, remove_stationary=triangles_remove_stationary)
         elif (alignMethod == "manual"):
             if (not os.access(shiftsFile, os.F_OK)):
                 print("alignStackProcess::alignFrames> ERROR: align_shifts_file "+shiftsFile+" not found! Alignment and stacking not done!")
                 self._log.writeLog(__name__, "align_shifts_file "+shiftsFile+" not found! Alignment and stacking not done!", type=fatboyLog.ERROR)
                 return None
-            shifts = loadtxt(shiftsFile).transpose() #need to transpose to get proper shape
+            shifts = np.loadtxt(shiftsFile).transpose() #need to transpose to get proper shape
         else:
             print("alignStackProcess::alignFrames> ERROR: Invalid align method "+alignMethod+"!  Alignment and stacking not done!")
             self._log.writeLog(__name__, "Invalid align method "+alignMethod+"!  Alignment and stacking not done!", type=fatboyLog.ERROR)
             return None
         return shifts
     #end alignFrames
+
+    #Disable frames whose shift is NaN/inf (alignment found no match) and drop them from the frame list and shifts
+    def discardUnregisteredFrames(self, fdu, frameList, shifts):
+        xs = np.array(shifts[0], dtype=np.float64)
+        ys = np.array(shifts[1], dtype=np.float64)
+        if (len(xs) != len(frameList) or len(ys) != len(frameList)):
+            return (frameList, shifts)
+        bad = ~(np.isfinite(xs) & np.isfinite(ys))
+        if (not bad.any()):
+            return (frameList, shifts)
+        names = []
+        for i in np.where(bad)[0]:
+            names.append(frameList[i].getFullId())
+            frameList[i].disable()
+        msg = "Could not register "+str(int(bad.sum()))+" of "+str(len(frameList))+" frames; DISCARDED from the stack: "+", ".join(names)
+        print("alignStackProcess::execute> ERROR: "+msg)
+        self._log.writeLog(__name__, msg, type=fatboyLog.ERROR)
+        good = np.where(~bad)[0]
+        return ([frameList[i] for i in good], [xs[good].tolist(), ys[good].tolist()])
+    #end discardUnregisteredFrames
 
     ## OVERRIDE execute
     def execute(self, fdu, prevProc=None):
@@ -145,7 +173,7 @@ class alignStackProcess(fatboyProcess):
         frameList = calibs['frameList']
 
         if (self.getOption('use_only_selected_indices', fdu.getTag()) is not None):
-            #Check for special case where fdu is not in frameList
+            #Check for special case np.where fdu is not in frameList
             if (not fdu in frameList):
                 #Use new first frame as current FDU!
                 fdu = frameList[0]
@@ -162,6 +190,19 @@ class alignStackProcess(fatboyProcess):
 
         #Find shifts
         shifts = self.alignFrames(fdu, frameList)
+        nframesIn = len(frameList)
+        #Discard frames that could not be registered (non-finite shift), loudly, and stack the rest
+        if (shifts is not None):
+            (frameList, shifts) = self.discardUnregisteredFrames(fdu, frameList, shifts)
+            #QA for the run summary: how many frames were registered and the range of the shifts
+            try:
+                xs = np.array(shifts[0], dtype=np.float64)
+                ys = np.array(shifts[1], dtype=np.float64)
+                if (len(xs) > 0):
+                    text = fdu._id+": "+str(len(frameList))+" of "+str(nframesIn)+" frames registered and stacked; shifts x "+formatNum(xs.min(), 1)+" to "+formatNum(xs.max(), 1)+", y "+formatNum(ys.min(), 1)+" to "+formatNum(ys.max(), 1)+" px"
+                    self.reportLine(fdu, text, status=("ok" if len(frameList) == nframesIn else "warn"))
+            except Exception:
+                pass
         #Stack frames
         if (shifts is not None):
             self.stackFrames(fdu, frameList, shifts)
@@ -239,7 +280,7 @@ class alignStackProcess(fatboyProcess):
         self._options.setdefault('align_box_center_y', '-1')
         self._optioninfo.setdefault('align_box_center_y', 'center of alignment box; -1 = use y-center')
         self._options.setdefault('align_constrain_boxsize', '256')
-        self._options.setdefault('align_method', 'xregister') #xregister, xregister_constrained, xregister_sep, xregister_sep_constrained, xregister_guesses, sep_centroid, sep_centroid_constrained, manual
+        self._options.setdefault('align_method', 'triangles') #xregister, xregister_constrained, xregister_sep, xregister_sep_constrained, xregister_guesses, sep_centroid, sep_centroid_constrained, triangles, manual
         self._optioninfo.setdefault('align_method', 'xregister | xregister_constrained | xregister_sep |\nxregister_sep_constrained | xregister_guesses |\nsep_centroid | sep_centroid_constrained | triangles | manual')
         self._options.setdefault('align_refframe', '0') #number, identifier.index
         self._optioninfo.setdefault('align_refframe', 'number or identifier.index')
@@ -263,18 +304,30 @@ class alignStackProcess(fatboyProcess):
         self._optioninfo.setdefault('triangles', 'delaunay | all')
         self._options.setdefault('triangles_atol', '2.0') #maximum absolute tolerance in pixels for matching triangles
         self._optioninfo.setdefault('triangles_atol', 'maximum absolute tolerance in pixels for matching triangles')
+        self._options.setdefault('triangles_chain_overlapping_frames', 'no')
+        self._optioninfo.setdefault('triangles_chain_overlapping_frames', 'yes | no.  Frames that cannot be matched to the reference frame (or only by one triangle) are matched against other already-registered frames, nearest in the sequence first, and the shifts are composed.  For large dithers over sparse fields where frames far from the reference share few stars.  Unmatched frames are always discarded with an ERROR.')
+        self._options.setdefault('triangles_verify', 'yes')
+        self._optioninfo.setdefault('triangles_verify', 'yes | no.  Accept a triangle shift only if it is also confirmed by stars: at least triangles_min_stars stars coincide at that shift with a chance probability below 10^-triangles_min_significance (look-elsewhere corrected).  Frames that fail are reported as ERROR and discarded (or rescued with triangles_chain_overlapping_frames).  no = the original triangle-only estimate.')
+        self._options.setdefault('triangles_min_stars', '3')
+        self._optioninfo.setdefault('triangles_min_stars', 'Minimum number of coinciding stars that must confirm a triangle shift (triangles_verify = yes)')
+        self._options.setdefault('triangles_min_significance', '6')
+        self._optioninfo.setdefault('triangles_min_significance', 'Minimum significance, -log10 of the chance probability of the star coincidences, to accept a shift (triangles_verify = yes).  Measured on 1194 frame pairs that cannot match (mirrored, transposed, other fields) there were no false acceptances with triangle support even at 0; real frames are typically 10-300.')
+        self._options.setdefault('triangles_match_radius', '2.5')
+        self._optioninfo.setdefault('triangles_match_radius', 'Pixels within which a reference star counts as coinciding with a star of the other frame (triangles_verify = yes)')
+        self._options.setdefault('triangles_remove_stationary', 'yes')
+        self._optioninfo.setdefault('triangles_remove_stationary', 'yes | no.  Before matching, drop detections that sit at the same pixel in many frames of a dithered sequence (detector or sky-model artifacts, which otherwise produce a competing zero shift).  Skipped for an undithered sequence.')
         self._options.setdefault('triangles_debug_plots', 'yes')
         self._options.setdefault('triangles_max_angle', '110')
         self._optioninfo.setdefault('triangles_max_angle', 'max angle for any triangle to have')
-        self._options.setdefault('triangles_max_stars', None)
-        self._optioninfo.setdefault('triangles_max_stars', 'if not None, max stars to compute triangles from, sorted by flux')
+        self._options.setdefault('triangles_max_stars', '150')
+        self._optioninfo.setdefault('triangles_max_stars', 'Use only the N brightest stars for triangles (none = all).\nIn crowded fields all stars are slow and match by chance.')
         self._options.setdefault('triangles_min_angle', '30')
         self._optioninfo.setdefault('triangles_min_angle', 'min angle for any triangle to have')
         self._options.setdefault('triangles_rtol', '0.025') #maximum relative tolerance in pixels for matching triangles
         self._optioninfo.setdefault('triangles_rtol', 'maximum relative tolerance in pixels for matching triangles')
         self._options.setdefault('triangles_sigma', '3')
         self._optioninfo.setdefault('triangles_sigma', 'Sigma to use for sigma clipping') 
-        self._options.setdefault('triangles_use_sigma_clipping', 'no')
+        self._options.setdefault('triangles_use_sigma_clipping', 'yes')
         self._optioninfo.setdefault('triangles_use_sigma_clipping', 'Use sigma clipping on shifts from fit triangles')
         self._options.setdefault('use_only_selected_indices', None)
         self._optioninfo.setdefault('use_only_selected_indices', 'If not None, this can be a list of indices or ASCII\nfile listing indices of frames to align/stack.\nOthers will be ignored.')
@@ -315,8 +368,8 @@ class alignStackProcess(fatboyProcess):
                 os.mkdir(imgdir)
             xshifts = shifts[0]
             yshifts = shifts[1]
-            xshift0 = -1*int(max(xshifts)+min(xshifts))//2
-            yshift0 = -1*int(max(yshifts)+min(yshifts))//2
+            xshift0 = -1*int(np.max(xshifts)+np.min(xshifts))//2
+            yshift0 = -1*int(np.max(yshifts)+np.min(yshifts))//2
             goodPixelMask = (1-fdu.getBadPixelMask().getData()).astype("int32")
             for i in range(len(frameList)):
                 xshifts[i]+=xshift0
@@ -327,7 +380,7 @@ class alignStackProcess(fatboyProcess):
             (data, header, expmap, pixmap) = drihizzle_method(frameList, None, None, inmask=goodPixelMask, weight='exptime', kernel=kernel, dropsize=dropsize, geomDist=geomFile, xsh=xshifts, ysh=yshifts, inunits=inunits, outunits='cps', keepImages=keepImages, imgdir=imgdir, log=self._log, mode=gpu_drihizzle.MODE_FDU)
             fdu.updateData(data)
             fdu.updateHeader(header)
-            #Update bad pixel mask to be true where pixmap == 0
+            #Update bad pixel mask to be true np.where pixmap == 0
             badPixelMask = fatboyCalib(self._pname, fatboyDataUnit.FDU_TYPE_BAD_PIXEL_MASK, fdu, data=(pixmap == 0), tagname="badPixelMasks/BPM-"+str(fdu.filter)+"-"+str(fdu._id), log=self._log)
             fdu.applyBadPixelMask(badPixelMask)
             #fdu.getBadPixelMask().updateData(pixmap == 0)
@@ -353,18 +406,23 @@ class alignStackProcess(fatboyProcess):
             #imcombine frames and take mean
             (data, imexpmap, imheader) = imcombine_method(frameList, outfile=None, expmask='return_expmask', method="mean", reject=stack_reject_type, nlow=stack_nlow, nhigh=stack_nhigh, lsigma=stack_lsigma, hsigma=stack_hsigma, lthreshold=-1e+6, mef=frameList[0]._mef, log=self._log, returnHeader=True, mode=gpu_imcombine.MODE_FDU_TAG, dataTag="drihizzled")
             expmap = imcombine_method(frameList, outfile=None, method="sum", mef=frameList[0]._mef, log=self._log, mode=gpu_imcombine.MODE_FDU_TAG, dataTag="exposure_map")
-            expdiff = zeros(expmap.shape, float32)
+            #Exposure-map bookkeeping on the host: in GPU mode imcombine returns device arrays while the drizzled
+            #frames' exposure maps can be on the host, and CuPy will not mix the two
+            toHost = lambda x: x.get() if hasattr(x, 'get') else np.asarray(x)
+            imexpmap = toHost(imexpmap)
+            expmap = toHost(expmap)
+            expdiff = np.zeros(expmap.shape, np.float32)
             for i in range(len(frameList)):
                 fullexp = frameList[i].exptime
-                currExp = frameList[i].getData(tag="exposure_map")
-                #boolean mapping of where exposure map > total exposure time (more than 1 input pixel contributing flux)
+                currExp = toHost(frameList[i].getData(tag="exposure_map"))
+                #boolean mapping of np.where exposure map > total exposure time (more than 1 input pixel contributing flux)
                 b = currExp > fullexp
                 expdiff += b*(currExp-fullexp)
                 #done with dataTags.  Free memory.
                 frameList[i].removeProperty("drihizzled")
                 frameList[i].removeProperty("exposure_map")
             imexpmap += expdiff
-            #Find where sum of expmaps < current total imexpmap
+            #Find np.where sum of expmaps < current total imexpmap
             b = expmap < imexpmap
             imexpmap -= b*(imexpmap-expmap)
             #Free memory
@@ -374,7 +432,7 @@ class alignStackProcess(fatboyProcess):
             fdu.updateData(data)
             fdu.updateHeader(header) #drihizzle keywords
             fdu.updateHeader(imheader) #imcombine keywords
-            #Update bad pixel mask to be true where pixmap == 0
+            #Update bad pixel mask to be true np.where pixmap == 0
             badPixelMask = fatboyCalib(self._pname, fatboyDataUnit.FDU_TYPE_BAD_PIXEL_MASK, fdu, data=(pixmap == 0), tagname="badPixelMasks/BPM-"+str(fdu.filter)+"-"+str(fdu._id), log=self._log)
             fdu.applyBadPixelMask(badPixelMask)
             #fdu.getBadPixelMask().updateData(pixmap == 0)

@@ -26,6 +26,8 @@ class fatboyLog:
     _error = "\t"+"*"*20+" ERROR "+"*"*20+"\n"
     _warning = "\t*Warning*\n"
     _shortlog = False
+    #Sink for warnings and errors: an object with addMessage(type, text) (the run summary).  Shared by all logs.
+    _sink = None
 
     ## The constructor.
     def __init__(self, filename=None, logdir=None, xmlName="No XML file given!", verbosity=NORMAL, shortLog=False):
@@ -78,6 +80,12 @@ class fatboyLog:
                 verbosity = self.BRIEF
             else:
                 verbosity = self.NORMAL
+        if (fatboyLog._sink is not None and (type == self.WARNING or type == self.ERROR) and not self._shortlog):
+            #The run summary lists every warning and error, whatever the verbosity of the full log
+            try:
+                fatboyLog._sink.addMessage("error" if type == self.ERROR else "warning", message)
+            except Exception:
+                pass
         if (verbosity > self._verbosity):
             #This message is below the set verbosity level.  Do nothing.
             return

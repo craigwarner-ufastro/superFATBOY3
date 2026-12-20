@@ -4,6 +4,7 @@
 #in execute, add interpolating logic
 
 from superFATBOY.fatboyLibs import *
+from superFATBOY import gpu_imcombine, imcombine
 from superFATBOY.fatboyDataUnit import fatboyDataUnit
 from superFATBOY.fatboyImage import fatboyImage
 from superFATBOY.fatboyLog import fatboyLog
@@ -15,16 +16,16 @@ try:
     if (not superFATBOY.gpuEnabled()):
         hasCuda = False
     else:
-        import pycuda.driver as drv
-        if (not superFATBOY.threaded()):
-            #If not threaded mode, import autoinit.  Otherwise assume context exists.
-            #Code will crash if in threaded mode and context does not exist.
-            import pycuda.autoinit
-        from pycuda.compiler import SourceModule
+        import cupy as cp
+        #if (not superFATBOY.threaded()):
+        #    #If not threaded mode, import autoinit.  Otherwise assume context exists.
+        #    #Code will crash if in threaded mode and context does not exist.
+            
+        
 except Exception:
-    print("badPixelMaskSpecProcess> Warning: PyCUDA not installed")
+    print("badPixelMaskSpecProcess> Warning: CuPy not installed")
     hasCuda = False
-from numpy import *
+import numpy as np
 import os, time
 from scipy.optimize import leastsq
 from scipy.interpolate import interp1d, interp2d, griddata, bisplrep, bisplev
@@ -38,7 +39,7 @@ def bpm_replace_linterp_x(data, bpm=None, niter=1, arg=None):
     if (bpm is None):
         bpm = data == 0
 
-    #Set zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
+    #Set np.zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
     z = (bpm == 0)*(data == 0)
     data[z] = 1.e-6
     data[bpm] = 0
@@ -48,7 +49,7 @@ def bpm_replace_linterp_x(data, bpm=None, niter=1, arg=None):
         newdata = data.copy()
         #Check if data == 0 instead of if bpm != 1 because on iteration 2
         #bpm is still 1 on data that has been replaced on iteration 1
-        b = where(data == 0)
+        b = np.where(data == 0)
         for j in range(len(b[0])):
             x = b[1][j]
             y = b[0][j]
@@ -76,7 +77,7 @@ def bpm_replace_linterp_y(data, bpm=None, niter=1, arg=None):
     if (bpm is None):
         bpm = data == 0
 
-    #Set zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
+    #Set np.zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
     z = (bpm == 0)*(data == 0)
     data[z] = 1.e-6
     data[bpm] = 0
@@ -86,7 +87,7 @@ def bpm_replace_linterp_y(data, bpm=None, niter=1, arg=None):
         newdata = data.copy()
         #Check if data == 0 instead of if bpm != 1 because on iteration 2
         #bpm is still 1 on data that has been replaced on iteration 1
-        b = where(data == 0)
+        b = np.where(data == 0)
         for j in range(len(b[0])):
             x = b[1][j]
             y = b[0][j]
@@ -113,7 +114,7 @@ def bpm_replace_linterp_2d(data, bpm=None, niter=1, arg=None):
     if (bpm is None):
         bpm = data == 0
 
-    #Set zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
+    #Set np.zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
     z = (bpm == 0)*(data == 0)
     data[z] = 1.e-6
     data[bpm] = 0
@@ -123,7 +124,7 @@ def bpm_replace_linterp_2d(data, bpm=None, niter=1, arg=None):
         newdata = data.copy()
         #Check if data == 0 instead of if bpm != 1 because on iteration 2
         #bpm is still 1 on data that has been replaced on iteration 1
-        b = where(data == 0)
+        b = np.where(data == 0)
         for j in range(len(b[0])):
             x = b[1][j]
             y = b[0][j]
@@ -146,7 +147,7 @@ def bpm_replace_linterp_2d(data, bpm=None, niter=1, arg=None):
                 pts.append(data[y,x+2])
             npts = float(len(pts))
             if (npts > 0):
-                newdata[y,x] = sum(pts)/npts
+                newdata[y,x] = np.mean(pts)
                 nreplace += 1
         data = newdata.copy()
     #Reset data to 0 that was zero but not bad pixels
@@ -162,7 +163,7 @@ def bpm_replace_median_neighbor(data, bpm=None, niter=1, arg=None):
     if (bpm is None):
         bpm = data == 0
 
-    #Set zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
+    #Set np.zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
     z = (bpm == 0)*(data == 0)
     data[z] = 1.e-6
     data[bpm] = 0
@@ -172,7 +173,7 @@ def bpm_replace_median_neighbor(data, bpm=None, niter=1, arg=None):
         newdata = data.copy()
         #Check if data == 0 instead of if bpm != 1 because on iteration 2
         #bpm is still 1 on data that has been replaced on iteration 1
-        b = where(data == 0)
+        b = np.where(data == 0)
         ny = data.shape[0]
         nx = data.shape[1]
         for j in range(len(b[0])):
@@ -189,7 +190,7 @@ def bpm_replace_median_neighbor(data, bpm=None, niter=1, arg=None):
                         if (data[yc,xc] != 0 and z[yc,xc] == False):
                             temp.append(data[yc,xc])
             if (len(temp) != 0):
-                temp = array(temp)
+                temp = np.array(temp)
                 newdata[y,x] = gpu_arraymedian(temp, kernel=fatboyclib.median, even=True)
                 nreplace += 1
         data = newdata.copy()
@@ -210,21 +211,31 @@ def bpm_replace_median_neighbor_gpu(data, bpm=None, niter=1, arg=None):
     else:
         fatboy_mod = get_fatboy_mod()
     badPixRemoval = fatboy_mod.get_function("medianNeighborReplaceBadPix")
-    output = empty(data.shape, float32)
-    out_bpm = empty(data.shape, bool)
+    output = np.empty(data.shape, np.float32)
+    out_bpm = np.empty(data.shape, bool)
     rows = data.shape[0]
     cols = data.shape[1]
-    ct = zeros(1, int32)
+    ct = np.zeros(1, np.int32)
     blocks = data.size//512
     if (data.size % 512 != 0):
         blocks += 1
     nreplace = 0
     for iter in range(niter):
-        badPixRemoval(drv.In(data), drv.Out(output), drv.In(bpm), drv.Out(out_bpm), int32(rows), int32(cols), drv.InOut(ct), grid=(blocks,1), block=(block_size,1,1))
+        #Same CuPy-staging fix as removeCosmicRaysProcess.py: cp.asarray(output) only makes a
+        #device-side copy of output's current (uninitialized) contents for the kernel to
+        #write into -- it never copies results back the way PyCUDA's drv.Out()/drv.InOut()
+        #did, so a real device buffer must be allocated and .get() explicitly afterward.
+        output_gpu = cp.empty_like(output)
+        out_bpm_gpu = cp.empty_like(out_bpm)
+        ct_gpu = cp.asarray(ct)
+        badPixRemoval((blocks,1), (block_size,1,1), (cp.asarray(data), output_gpu, cp.asarray(bpm), out_bpm_gpu, np.int32(rows), np.int32(cols), ct_gpu))
+        output = output_gpu.get()
+        out_bpm = out_bpm_gpu.get()
+        ct = ct_gpu.get()
         data = output
         bpm = out_bpm
         nreplace += ct[0]
-        ct = zeros(1, int32)
+        ct = np.zeros(1, np.int32)
     return (data, nreplace)
 #end bpm_replace_median_neighbor_gpu
 
@@ -236,7 +247,7 @@ def bpm_replace_scipy_interp2d(data, bpm=None, niter=1, arg=None):
     if (bpm is None):
         bpm = data == 0
 
-    #Set zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
+    #Set np.zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
     z = (bpm == 0)*(data == 0)
     data[z] = 1.e-6
     data[bpm] = 0
@@ -246,17 +257,17 @@ def bpm_replace_scipy_interp2d(data, bpm=None, niter=1, arg=None):
         newdata = data.copy()
         #Check if data == 0 instead of if bpm != 1 because on iteration 2
         #bpm is still 1 on data that has been replaced on iteration 1
-        b = where(data == 0)
+        b = np.where(data == 0)
         for j in range(len(b[0])):
             x = b[1][j]
             y = b[0][j]
             tempdata = []
             tempx = []
             tempy = []
-            xmin = max(0, x-npts)
-            xmax = min(data.shape[1], x+npts+1)
-            ymin = max(0, y-npts)
-            ymax = min(data.shape[0], y+npts+1)
+            xmin = max(0,  x-npts)
+            xmax = min(data.shape[1],  x+npts+1)
+            ymin = max(0,  y-npts)
+            ymax = min(data.shape[0],  y+npts+1)
             for i in range(ymin, ymax):
                 for k in range(xmin, xmax):
                     if (data[i, k] != 0 and z[i, k] == False):
@@ -266,9 +277,9 @@ def bpm_replace_scipy_interp2d(data, bpm=None, niter=1, arg=None):
             if (len(tempy) < 4):
                 #Not enough datapoints found
                 continue
-            tempx = array(tempx, dtype=float64)
-            tempy = array(tempy, dtype=float64)
-            tempdata = array(tempdata, dtype=float64)
+            tempx = np.array(tempx, dtype=np.float64)
+            tempy = np.array(tempy, dtype=np.float64)
+            tempdata = np.array(tempdata, dtype=np.float64)
 
             try:
                 nz = len(tempdata)
@@ -296,7 +307,7 @@ def bpm_replace_scipy_griddata_cubic(data, bpm=None, niter=1, arg=None):
     if (bpm is None):
         bpm = data == 0
 
-    #Set zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
+    #Set np.zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
     z = (bpm == 0)*(data == 0)
     data[z] = 1.e-6
     data[bpm] = 0
@@ -306,17 +317,17 @@ def bpm_replace_scipy_griddata_cubic(data, bpm=None, niter=1, arg=None):
         newdata = data.copy()
         #Check if data == 0 instead of if bpm != 1 because on iteration 2
         #bpm is still 1 on data that has been replaced on iteration 1
-        b = where(data == 0)
+        b = np.where(data == 0)
         for j in range(len(b[0])):
             x = b[1][j]
             y = b[0][j]
             tempdata = []
             tempx = []
             tempy = []
-            xmin = max(0, x-npts)
-            xmax = min(data.shape[1], x+npts+1)
-            ymin = max(0, y-npts)
-            ymax = min(data.shape[0], y+npts+1)
+            xmin = max(0,  x-npts)
+            xmax = min(data.shape[1],  x+npts+1)
+            ymin = max(0,  y-npts)
+            ymax = min(data.shape[0],  y+npts+1)
             for i in range(ymin, ymax):
                 for k in range(xmin, xmax):
                     if (i == y and k == x):
@@ -324,7 +335,7 @@ def bpm_replace_scipy_griddata_cubic(data, bpm=None, niter=1, arg=None):
                         continue
                     #Check if data == 0 instead of if bpm != 1 because on iteration 2
                     #bpm is still 1 on data that has been replaced on iteration 1
-                    #Don't use data value 1.e-6 that were zeros for interpolation either
+                    #Don't use data value 1.e-6 that were np.zeros for interpolation either
                     #Probably outside of slitlet so masked out.
                     if (data[i, k] != 0 and z[i, k] == False):
                         tempy.append(i)
@@ -333,14 +344,14 @@ def bpm_replace_scipy_griddata_cubic(data, bpm=None, niter=1, arg=None):
             if (len(tempy) < 5):
                 #Not enough datapoints found
                 continue
-            tempx = array(tempx, dtype=float64)
-            tempy = array(tempy, dtype=float64)
-            tempdata = array(tempdata, dtype=float64)
+            tempx = np.array(tempx, dtype=np.float64)
+            tempy = np.array(tempy, dtype=np.float64)
+            tempdata = np.array(tempdata, dtype=np.float64)
             #For edge conditions, use median as fill value
             fv = gpu_arraymedian(tempdata)
 
             try:
-                newdata[y,x] = griddata(array([tempx, tempy]).transpose(), tempdata, (x,y), method='cubic', fill_value=fv)
+                newdata[y,x] = griddata(np.array([tempx, tempy]).transpose(), tempdata, (x,y), method='cubic', fill_value=fv)
                 nreplace += 1
             except Exception as ex:
                 print(ex)
@@ -361,7 +372,7 @@ def bpm_replace_scipy_interp2d_quintic(data, bpm=None, niter=1, arg=None):
     if (bpm is None):
         bpm = data == 0
 
-    #Set zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
+    #Set np.zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
     z = (bpm == 0)*(data == 0)
     data[z] = 1.e-6
     data[bpm] = 0
@@ -371,17 +382,17 @@ def bpm_replace_scipy_interp2d_quintic(data, bpm=None, niter=1, arg=None):
         newdata = data.copy()
         #Check if data == 0 instead of if bpm != 1 because on iteration 2
         #bpm is still 1 on data that has been replaced on iteration 1
-        b = where(data == 0)
+        b = np.where(data == 0)
         for j in range(len(b[0])):
             x = b[1][j]
             y = b[0][j]
             tempdata = []
             tempx = []
             tempy = []
-            xmin = max(0, x-npts)
-            xmax = min(data.shape[1], x+npts+1)
-            ymin = max(0, y-npts)
-            ymax = min(data.shape[0], y+npts+1)
+            xmin = max(0,  x-npts)
+            xmax = min(data.shape[1],  x+npts+1)
+            ymin = max(0,  y-npts)
+            ymax = min(data.shape[0],  y+npts+1)
             for i in range(ymin, ymax):
                 for k in range(xmin, xmax):
                     if (data[i, k] != 0 and z[i, k] == False):
@@ -391,9 +402,9 @@ def bpm_replace_scipy_interp2d_quintic(data, bpm=None, niter=1, arg=None):
             if (len(tempy) < 5):
                 #Not enough datapoints found
                 continue
-            tempx = array(tempx, dtype=float64)
-            tempy = array(tempy, dtype=float64)
-            tempdata = array(tempdata, dtype=float64)
+            tempx = np.array(tempx, dtype=np.float64)
+            tempy = np.array(tempy, dtype=np.float64)
+            tempdata = np.array(tempdata, dtype=np.float64)
 
             try:
                 nz = len(tempdata)
@@ -415,16 +426,16 @@ def bpm_replace_scipy_interp2d_quintic(data, bpm=None, niter=1, arg=None):
 #end bpm_replace_scipy_interp2d_quintic
 
 def bpm_replace_weighted(data, bpm=None, niter=1, arg=None):
-    kernel = array([[0,2,0],[0,5,0],[1,0,1],[0,5,0],[0,2,0]])
+    kernel = np.array([[0,2,0],[0,5,0],[1,0,1],[0,5,0],[0,2,0]])
     if (arg is not None):
-        #Validate that this is array([...]) before using eval
-        if (arg.startswith("array([") and arg.endswith("])")):
+        #Validate that this is np.array([...]) before using eval
+        if (arg.startswith("np.array([") and arg.endswith("])")):
             kernel = eval(arg)
 
     if (bpm is None):
         bpm = data == 0
 
-    #Set zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
+    #Set np.zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
     z = (bpm == 0)*(data == 0)
     data[z] = 1.e-6
     data[bpm] = 0
@@ -434,13 +445,13 @@ def bpm_replace_weighted(data, bpm=None, niter=1, arg=None):
         newdata = data.copy()
         #Check if data == 0 instead of if bpm != 1 because on iteration 2
         #bpm is still 1 on data that has been replaced on iteration 1
-        b = where(data == 0)
+        b = np.where(data == 0)
         ny = data.shape[0]
         nx = data.shape[1]
         for j in range(len(b[0])):
             x = b[1][j]
             y = b[0][j]
-            temp = zeros((5,3))
+            temp = np.zeros((5,3))
             for k in range(3):
                 for r in range(5):
                     xc = k+x-1
@@ -467,7 +478,7 @@ def bpm_replace_biharmonic_2d(data, bpm=None, niter=1, arg=None):
 
     if (bpm is None):
         bpm = data == 0
-    #Set zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
+    #Set np.zeros not flagged as bad pixels to be 1.e-6 and all bad pixels to be zero
     z = (bpm == 0)*(data == 0)
     data[z] = 1.e-6
     data[bpm] = 0
@@ -477,7 +488,7 @@ def bpm_replace_biharmonic_2d(data, bpm=None, niter=1, arg=None):
         newdata = data.copy()
         #Check if data == 0 instead of if bpm != 1 because on iteration 2
         #bpm is still 1 on data that has been replaced on iteration 1
-        b = where(data == 0)
+        b = np.where(data == 0)
         for j in range(len(b[0])):
             x = b[1][j]
             y = b[0][j]
@@ -485,10 +496,10 @@ def bpm_replace_biharmonic_2d(data, bpm=None, niter=1, arg=None):
             eqs = []
             tempx = []
             tempy = []
-            xmin = max(0, x-npts)
-            xmax = min(data.shape[1], x+npts+1)
-            ymin = max(0, y-npts)
-            ymax = min(data.shape[0], y+npts+1)
+            xmin = max(0,  x-npts)
+            xmax = min(data.shape[1],  x+npts+1)
+            ymin = max(0,  y-npts)
+            ymax = min(data.shape[0],  y+npts+1)
             for i in range(ymin, ymax):
                 for k in range(xmin, xmax):
                     if (data[i, k] != 0 and z[i, k] == False):
@@ -503,9 +514,9 @@ def bpm_replace_biharmonic_2d(data, bpm=None, niter=1, arg=None):
             if (len(ws) < 2):
                 #Not enough datapoints found
                 continue
-            eqs = array(eqs, dtype=float64)
-            ws = array(ws, dtype=float64)
-            alphas = linalg.solve(eqs, ws)
+            eqs = np.array(eqs, dtype=np.float64)
+            ws = np.array(ws, dtype=np.float64)
+            alphas = np.linalg.solve(eqs, ws)
             wxy = []
             for i in range(ymin, ymax):
                 for k in range(xmin, xmax):
@@ -514,7 +525,7 @@ def bpm_replace_biharmonic_2d(data, bpm=None, niter=1, arg=None):
                     if (data[i, k] == 0 or z[i, k] != False):
                         continue
                     wxy.append(((x-k)**2+(y-i)**2)*(2*math.log(math.sqrt((x-k)**2+(y-i)**2))-1))
-            newdata[y,x] = dot(wxy, alphas)
+            newdata[y,x] = np.dot(wxy, alphas)
             nreplace += 1
         data = newdata.copy()
     #Reset data to 0 that was zero but not bad pixels
@@ -522,13 +533,14 @@ def bpm_replace_biharmonic_2d(data, bpm=None, niter=1, arg=None):
     return (data, nreplace)
 #end bpm_replace_biharmonic_2d
 
-class badPixelMaskSpecProcess(fatboyProcess):
+class BadPixelMaskSpecProcess(fatboyProcess):
     _modeTags = ["spectroscopy", "miradas"]
 
     def get_bpm_mod(self):
         bpm_mod = None
         if (hasCuda):
-            bpm_mod = SourceModule("""
+            bpm_mod = cp.RawModule(code="""
+          extern "C" {
           __global__ void gpu_bad_pixel_mask(int *output, float *input, int nx, int ny, float lo, float hi, int edge, float radius) {
             const int i = blockDim.x*blockIdx.x + threadIdx.x;
             if (i >= nx*ny) return;
@@ -584,7 +596,8 @@ class badPixelMaskSpecProcess(fatboyProcess):
             }
             return;
           }
-          """)
+          }
+          """, options=("--fmad=false",))
         return bpm_mod
     #end get_fatboy_mod
 
@@ -651,16 +664,16 @@ class badPixelMaskSpecProcess(fatboyProcess):
                     sigclip = sigmaFromClipping(sourceFDU.getData(), clipping_sigma, 5)
                     med = sigclip[1]
                     stddev = sigclip[2]
-                    lo = med-sig*stddev
-                    hi = med+sig*stddev
+                    lo = med-clipping_sigma*stddev
+                    hi = med+clipping_sigma*stddev
                 #Create bad pixel mask
                 (nx, ny) = fdu.getShape()
                 gpu_bad_pixel_mask = self.get_bpm_mod().get_function("gpu_bad_pixel_mask")
-                data = empty(fdu.getShape(), int32)
+                data = cp.empty(fdu.getShape(), np.int32)
                 blocks = data.size//block_size
                 if (data.size % 512 != 0):
                     blocks += 1
-                gpu_bad_pixel_mask(drv.Out(data), drv.In(sourceFDU.getData()), int32(nx), int32(ny), float32(lo), float32(hi), int32(edge_reject), float32(radius_reject), grid=(blocks,1), block=(block_size,1,1))
+                gpu_bad_pixel_mask((blocks,1), (block_size,1,1), (data, cp.asarray(sourceFDU.getData()), np.int32(nx), np.int32(ny), np.float32(lo), np.float32(hi), np.int32(edge_reject), np.float32(radius_reject)))
             else:
                 if (not 'slitmask' in calibs or not 'nslits' in calibs):
                     #Can't find slitmask, error
@@ -683,20 +696,20 @@ class badPixelMaskSpecProcess(fatboyProcess):
                         sigclip = sigmaFromClipping(sourceFDU.getData()[slit], clipping_sigma, 5)
                         med = sigclip[1]
                         stddev = sigclip[2]
-                        lo.append(med-sig*stddev)
-                        hi.append(med+sig*stddev)
-                lo = array(lo, dtype=float32)
-                hi = array(hi, dtype=float32)
+                        lo.append(med-clipping_sigma*stddev)
+                        hi.append(med+clipping_sigma*stddev)
+                lo = np.array(lo, dtype=np.float32)
+                hi = np.array(hi, dtype=np.float32)
                 #Create bad pixel mask
                 (nx, ny) = fdu.getShape()
                 gpu_bad_pixel_mask_mos = self.get_bpm_mod().get_function("gpu_bad_pixel_mask_mos")
-                data = empty(fdu.getShape(), int32)
+                data = cp.empty(fdu.getShape(), np.int32)
                 blocks = data.size//block_size
                 if (data.size % 512 != 0):
                     blocks += 1
-                gpu_bad_pixel_mask_mos(drv.Out(data), drv.In(sourceFDU.getData()), drv.In(calibs['slitmask'].getData().astype(int32)), int32(nx), int32(ny), drv.In(lo), drv.In(hi), int32(edge_reject), float32(radius_reject), grid=(blocks,1), block=(block_size,1,1))
+                gpu_bad_pixel_mask_mos((blocks,1), (block_size,1,1), (data, cp.asarray(sourceFDU.getData()), cp.asarray(calibs['slitmask'].getData().astype(np.int32)), np.int32(nx), np.int32(ny), cp.asarray(lo), cp.asarray(hi), np.int32(edge_reject), np.float32(radius_reject)))
             #Convert to bool here
-            data = data.astype(bool)
+            data = data.get().astype(bool)
         else:
             if (fdu._specmode == fdu.FDU_TYPE_LONGSLIT):
                 if (doNormalize == "yes" and not sourceFDU.hasProperty("normalized")):
@@ -710,10 +723,10 @@ class badPixelMaskSpecProcess(fatboyProcess):
                     sigclip = sigmaFromClipping(sourceFDU.getData(), clipping_sigma, 5)
                     med = sigclip[1]
                     stddev = sigclip[2]
-                    lo = med-sig*stddev
-                    hi = med+sig*stddev
+                    lo = med-clipping_sigma*stddev
+                    hi = med+clipping_sigma*stddev
                 #Create bad pixel mask
-                data = logical_or(sourceFDU.getData() < lo, sourceFDU.getData() > hi)
+                data = np.logical_or(sourceFDU.getData() < lo, sourceFDU.getData() > hi)
             else:
                 if (not 'slitmask' in calibs or not 'nslits' in calibs):
                     #Can't find slitmask, error
@@ -725,8 +738,8 @@ class badPixelMaskSpecProcess(fatboyProcess):
                     sourceFDU.renormalize(slitmask=calibs['slitmask'])
                     sourceFDU.setProperty("normalized", True)
                 #Create bad pixel mask slitlet by slitlet
-                #Initialize as all zeros
-                data = zeros(sourceFDU.getData().shape, bool)
+                #Initialize as all np.zeros
+                data = np.zeros(sourceFDU.getData().shape, bool)
                 for j in range(calibs['nslits']):
                     slit = calibs['slitmask'].getData() == (j+1)
                     if (clippingMethod == "values"):
@@ -736,10 +749,10 @@ class badPixelMaskSpecProcess(fatboyProcess):
                         sigclip = sigmaFromClipping(sourceFDU.getData()[slit], clipping_sigma, 5)
                         med = sigclip[1]
                         stddev = sigclip[2]
-                        lo = med-sig*stddev
-                        hi = med+sig*stddev
+                        lo = med-clipping_sigma*stddev
+                        hi = med+clipping_sigma*stddev
                     #Update bad pixel mask for this slit
-                    data[slit] = logical_or(sourceFDU.getData()[slit] < lo, sourceFDU.getData()[slit] > hi)
+                    data[slit] = np.logical_or(sourceFDU.getData()[slit] < lo, sourceFDU.getData()[slit] > hi)
 
             #Handle edge and radius here - no need to split based on LONGSLIT or MOS
             if (edge_reject > 0):
@@ -749,9 +762,9 @@ class badPixelMaskSpecProcess(fatboyProcess):
                 data[:,-1*edge_reject:] = True
             if (radius_reject > 0):
                 (nx, ny) = data.shape
-                xs = arange(ny*nx).reshape(ny,nx) % nx - ((nx-1)/2.)
-                ys = arange(ny*nx).reshape(ny,nx) // nx - ((ny-1)/2.)
-                rs = sqrt(xs**2+ys**2)
+                xs = np.arange(ny*nx).reshape(ny,nx) % nx - ((nx-1)/2.)
+                ys = np.arange(ny*nx).reshape(ny,nx) // nx - ((ny-1)/2.)
+                rs = np.sqrt(xs**2+ys**2)
                 data[rs > radius_reject] = True
         #Column/row reject regardless of data format and GPU mode
         if (self.getOption('column_reject', fdu.getTag()) is not None):
@@ -866,7 +879,7 @@ class badPixelMaskSpecProcess(fatboyProcess):
             self._log.writeLog(__name__, "Replacing "+str(npix)+" bad pixels with algorithm "+algorithm+"...")
 
             t = time.time()
-            (data, nreplace) = bpm_replace_algorithm(float32(fdu.getData()), badPixelMask.getData(), niter, arg)
+            (data, nreplace) = bpm_replace_algorithm(fdu.getData().astype(np.float32), badPixelMask.getData(), niter, arg)
             t2 = time.time()-t
 
             print("badPixelMaskSpecProcess::execute> Replaced "+str(nreplace)+" of "+str(npix)+" bad pixels using "+str(niter)+" iterations in "+str(t2)+" seconds.")
@@ -885,7 +898,7 @@ class badPixelMaskSpecProcess(fatboyProcess):
                         masterFlat.renormalize(bpm=badPixelMask.getData())
                     #Update FDU with new median value of master flat
                     scaleFactor = masterFlat.getHistory('renormalized_bpm')
-                    fdu.updateData(float32(fdu.getData())*scaleFactor)
+                    fdu.updateData(fdu.getData().astype(np.float32)*scaleFactor)
                     fdu.setHistory('rescaled_for_bad_pixels', scaleFactor)
                     fdu._header.add_history('rescaled for bad pixels by '+str(scaleFactor))
                 else:
@@ -899,7 +912,7 @@ class badPixelMaskSpecProcess(fatboyProcess):
                     if (not masterFlat.hasHistory('renormalized_bpm_01')):
                         masterFlat.renormalize(slitmask=calibs['slitmask'], bpm=badPixelMask.getData())
                     #Update FDU with new median value of master flat
-                    data = float32(fdu.getData())
+                    data = fdu.getData().astype(np.float32)
                     for j in range(calibs['nslits']):
                         key = ''
                         if (j+1 < 10):
@@ -1017,7 +1030,7 @@ class badPixelMaskSpecProcess(fatboyProcess):
                     return calibs
                 calibs['slitmask'] = fs_calibs['slitmask']
             if (not calibs['slitmask'].hasProperty("nslits")):
-                calibs['slitmask'].setProperty("nslits", calibs['slitmask'].getData().max())
+                calibs['slitmask'].setProperty("nslits", int(calibs['slitmask'].getData().max()))
             calibs['nslits'] = calibs['slitmask'].getProperty("nslits")
 
         bpmfilename = self.getCalib("badPixelMask", fdu.getTag())
@@ -1113,14 +1126,14 @@ class badPixelMaskSpecProcess(fatboyProcess):
                 removeEmpty(source)
                 for j in range(len(source)):
                     source[j] = source[j].strip()
-                sourceFDU = combineSourceFrames(source)
+                sourceFDU = self.combineSourceFrames(source, fdu)
             elif (source.endswith('.fit') or source.endswith('.fits')):
                 #FITS file given
                 sourceFDU = fatboySpecCalib(self._pname, "bpm_source", fdu, filename=source, log=self._log)
             elif (source.endswith('.dat') or source.endswith('.list') or source.endswith('.txt')):
                 #ASCII file list
                 source = readFileIntoList(source)
-                sourceFDU = combineSourceFrames(source)
+                sourceFDU = self.combineSourceFrames(source, fdu)
 
             if (sourceFDU is None):
                 #obstype given

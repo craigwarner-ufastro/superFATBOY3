@@ -1,8 +1,8 @@
 #print "__init__ main"
 #from fatboyDatabase import fatboyDatabase
-__version = "2.3.1"
+__version = "2.5.24"
 __version__ = __version
-__build = "4/24/25"
+__build = "9/30/26"
 __build__ = __build
 __threaded = False
 __gpuenabled = True
@@ -25,28 +25,17 @@ def threaded():
     return __threaded
 
 def createGPUContext():
-    global __ctx
-    import os
-    import pycuda.driver as drv
-    drv.init()
-    devnum = 0
-    if ('CUDA_DEVICE' in os.environ):
-        devnum = int(os.environ['CUDA_DEVICE'])
-    dev = drv.Device(devnum)
-    __ctx = dev.make_context()
+    # CuPy manages GPU contexts automatically.
+    pass
 
 def hasGPUContext():
-    global __ctx
-    if (ctx is None):
-        return False
+    # CuPy manages GPU contexts automatically.
     return True
 
 def setGPUContext(ctx):
-    global __ctx
-    __ctx = ctx
+    # CuPy manages GPU contexts automatically.
+    pass
 
 def popGPUContext():
-    global __ctx
-    if (__ctx is not None):
-        __ctx.pop()
-    __ctx = None
+    # CuPy manages GPU contexts automatically.
+    pass

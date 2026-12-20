@@ -1,0 +1,183 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- GMOS-S multi-object spectroscopy template (Gemini South, B600 + GG455, CuAr arc): R0329 mask, 580 nm setting, 2015.
+     Built from the R0329 dataset (Tahlia's).  It runs through slitlet tracing, sky subtraction, rectification and wavelength calibration;
+     with the flagged list the median fit is 0.20 px (most slitlets good or satisfactory, a few POOR); with the unflagged homemade list most grade MARGINAL.  Not yet run in both CPU and GPU modes
+     for the validated-instrument table (GPU mode ran).
+       * Data: datatype "spectrum" (the pipeline-assembled Gemini mosaics: prefix mtgtS... objects, mtgaS... arcs, mgS... bias).  For raw 12-amplifier
+         GMOS files use datatype "gmosSpectrum".
+       * Slitlets: DS9 region file (findSlitlets region_file).  Example: superFATBOY/data/config/region_files/regions_gmos_R0329.reg
+       * Custom calibrations used in the test dataset (FITS, not shipped): a custom bad pixel mask (BPM.fits, default_bpm_ignore_header = yes) and a custom
+         master flat (mFlat_20150111_580_1.fits).  Replace them with your own, or drop the options to build a flat from the data.
+       * Line list: superFATBOY/data/linelists/CuAr_GMOS_R0329_homemade.txt (80 lines, 3959-7140 A, 24 of them flagged -1 as not fitted; absolute scale not verified).  Gemini's list
+         CuAr_GMOS.dat (air, 3478-10470 A, shipped) is the alternative to try.
+       * Wavelength calibration file wc_gmos_R0329.xml (superFATBOY/data/config) gives the wavelength range per slitlet for this mask; it is specific to
+         that mask, so for another mask delete it (or write your own) and use min/max_wavelength and wavelength_scale_guess.
+-->
+<fatboy>
+<queries>
+  <dataset dir="/path/to/gmos/" datatype="spectrum">
+   <object type="auto" name="580_R0329_1" prefix="mtgtS20150111S">
+      <value>7</value>
+    </object>
+<!--
+    <object type="auto" name="575_R0329_1" prefix="mtgtS20150111S">
+      <value>12</value>
+    </object>
+    <object type="auto" name="585_R0329_1" prefix="mtgtS20150111S">
+      <value>13</value>
+    </object>
+-->
+    <calib name="bias" type="bias" prefix="mgS20150115S">
+      <value>247</value>
+    </calib>
+
+
+
+
+    <calib name="580_R0329_1_CuAr" type="arclamp" prefix="mtgaS20150111S">
+      <property name="arclamp_type" value="lamp_on"/>
+      <value>9</value>  
+    </calib>
+<!--
+    <calib name="575_R0329_1_CuAr" type="arclamp" prefix="mtgaS20150111S">
+      <property name="arclamp_type" value="lamp_on"/>
+      <value>10</value>  
+      <object>
+      	<value>575_R0329_1</value>
+      </object>
+    </calib>
+    <calib name="585_R0329_1_CuAr" type="arclamp" prefix="mtgaS20150111S">
+      <property name="arclamp_type" value="lamp_on"/>
+      <value>15</value>  
+      <object>
+      	<value>585_R0329_1</value>
+      </object>
+    </calib>
+-->
+  </dataset>
+</queries>
+
+<processes>
+  <process name="biasSubtract">
+    <option name="write_output" value="yes"/>
+    <option name="write_calib_output" value="yes"/>
+  </process>
+
+<!--
+  <process name="createMasterArclamps">
+    <option name="write_calib_output" value="yes"/>
+  </process>
+  -->
+
+
+  <process name="findSlitlets">
+    <option name="write_output" value="yes"/>
+    <option name="write_calib_output" value="yes"/>
+    <calib name="region_file" value="/path/to/gmos/regions.reg"/>
+    <option name="fit_order" value="1"/> 
+    <option name="slitlet_trace_ylo" value="256"/>
+    <option name="slitlet_trace_yhi" value="768"/>
+    <option name="trace_slitlets_individually" value="no"/>
+  </process>
+
+  <process name="cosmicRaysSpec">
+    <option name="write_output" value="yes"/>
+    <option name="write_calib_output" value="yes"/>
+    <option name="cosmic_ray_algorithm" value="dcr"/>
+    <option name="cosmic_ray_method" value="replace"/>
+  </process>
+
+  <process name="createMasterArclamps">
+    <option name="write_calib_output" value="yes"/>
+  </process>
+
+  <process name="flatDivideSpec">
+    <option name="flat_method" value="dome_on"/>
+    <option name="default_master_flat" value="/path/to/gmos/mFlat_20150111_580_1.fits"/>
+<!--
+    <option name="default_master_flat" value="mFlat_20150111_575_1.fits" tag="575_R0329_1"/>
+    <option name="default_master_flat" value="mFlat_20150111_585_1.fits" tag="585_R0329_1"/>
+-->
+    <option name="write_calib_output" value="yes"/>
+    <option name="write_output" value="yes"/>
+    <option name="write_noisemaps" value="no"/>
+    <option name="flat_selection" value="all"/>
+  </process>
+
+  <process name="badPixelMaskSpec">
+    <option name="default_bad_pixel_mask" value="/path/to/gmos/BPM.fits"/>
+    <option name="default_bpm_ignore_header" value="yes"/>
+    <option name="write_calib_output" value="yes"/>
+    <option name="write_output" value="yes"/>
+  </process>
+
+  <process name="skySubtractSpec">
+    <option name="sky_method" value="median"/>
+    <option name="write_calib_output" value="yes"/>
+    <option name="write_output" value="yes"/>
+    <option name="write_noisemaps" value="yes"/>
+  </process>
+
+  <process name="rectify">
+    <option name="fit_order" value="3"/>
+    <option name="sky_fit_order" value="5"/>
+    <option name="continuum_trace_xinit" value="350"/>
+    <option name="write_calib_output" value="yes"/>
+    <option name="write_output" value="yes"/>
+    <option name="write_noisemaps" value="yes"/>
+    <option name="drihizzle_kernel" value="turbo"/>
+    <option name="drihizzle_dropsize" value="1"/>
+    <option name="use_arclamps" value="yes"/>
+    <option name="mos_max_slit_width" value="100"/>
+    <option name="mos_double_subtract_continua" value="no"/>
+    <option name="sky_boxsize" value="10"/>
+    <option name="mos_fit_order" value="1"/>
+    <option name="min_sky_threshold" value="3"/>
+    <option name="sky_max_slope" value="0.01"/>
+    <option name="mos_mode" value="whole_chip"/>
+    <option name="mos_sky_fit_order" value="2"/>
+    <option name="mos_sky_step_size" value="2"/>
+    <!--
+    <option name="region_file" value="GS2014BQ008-01_image_adjusted.reg"/>
+    -->
+  </process>
+
+  <process name="wavelengthCalibrate">
+    <option name="debug_mode" value="no"/>
+    <option name="calibrate_slitlets_individually" value="yes"/>
+    <option name="resample_to_common_scale" value="yes"/>
+    <option name="use_arclamps" value="yes"/>
+    <option name="fit_order" value="2"/>
+    <option name="line_list" value="CuAr_GMOS_R0329_homemade.txt"/>
+    <option name="n_brightest_lines" value="25"/>
+    <option name="min_wavelength" value="3675"/>
+    <option name="max_wavelength" value="7145"/>
+    <option name="wavelength_line_1" value="6857"/>
+    <option name="wavelength_line_2" value="6978"/>
+    <!--
+    <option name="wavelength_line_separation" value="115"/>
+    -->
+    <option name="wavelength_calibration_file" value="wc_gmos_R0329.xml"/>
+    <option name="write_output" value="yes"/>
+    <option name="write_calib_output" value="yes"/>
+    <option name="wavelength_scale_guess" value="1.03"/>
+    <!--
+    <option name="debug_mode" value="yes"/>
+    -->
+  </process>
+  
+</processes>
+
+<parameters>
+  <param name="outputdir" value="../superFATBOYdata/GMOS_R0329"/>
+  <param name="overwrite_files" value="no"/>
+  <param name="quick_start_file" value="qs.dat"/>
+  <param name="filter_keyword" value="FILTER1"/>
+  <param name="grism_keyword" value="GRATING"/>
+  <param name="obstype_keyword" value="OBSCLASS"/>
+  <param name="readnoise_keyword" value="RDNOISE"/>
+  <param name="gpumode" value="yes"/>   <!-- no = CPU -->
+  <param name="verbosity" value="normal"/>
+</parameters>
+
+</fatboy>

@@ -26,8 +26,11 @@ def getProcessDict():
     processDict['deboneCirce'] = deboneCirceProcess.deboneCirceProcess
     processDict['trimWindow'] = trimWindowProcess.trimWindowProcess
 
+    #FourStar specific
+    processDict['mosaicFourStar'] = mosaicFourStarProcess.mosaicFourStarProcess
+
     #Spectroscopy
-    processDict['badPixelMaskSpec'] = badPixelMaskSpecProcess.badPixelMaskSpecProcess
+    processDict['badPixelMaskSpec'] = badPixelMaskSpecProcess.BadPixelMaskSpecProcess
     processDict['calibStarDivide'] = calibStarDivideProcess.calibStarDivideProcess
     processDict['cosmicRaysSpec'] = removeCosmicRaysSpecProcess.removeCosmicRaysSpecProcess
     processDict['createCleanSkies'] = createCleanSkyProcess.createCleanSkyProcess
@@ -37,6 +40,7 @@ def getProcessDict():
     processDict['findSlitlets'] = findSlitletProcess.findSlitletProcess
     processDict['flatDivideSpec'] = flatDivideSpecProcess.flatDivideSpecProcess
     processDict['noisemap'] = noisemapProcess.noisemapProcess
+    processDict['radialVelocity'] = radialVelocityProcess.radialVelocityProcess
     processDict['rectify'] = rectifyProcess.rectifyProcess
     processDict['resample'] = resampleProcess.resampleProcess
     processDict['shiftAdd'] = shiftAddProcess.shiftAddProcess

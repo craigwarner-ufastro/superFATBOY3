@@ -3,17 +3,25 @@
 #
 
 import superFATBOY
+import numpy as np
 from .fatboyDataUnit import *
 from .fatboyLibs import *
 from .fatboyProcess import *
 from .fatboyQuery import *
+from .fatboySummary import fatboySummary
 import xml.dom.minidom
 from xml.dom.minidom import Node
-import importlib, re, shutil, sys, traceback
+import fcntl, importlib, re, shutil, socket, sys, traceback
 from . import gpu_imcombine, imcombine, gpu_arraymedian
 from .datatypeExtensions import *
 from .datatypeExtensions.fatboySpectrum import fatboySpectrum
 from superFATBOY.datatypeExtensions.fatboySpecCalib import fatboySpecCalib
+
+try:
+    import cupy as cp
+    hasCuda = True
+except ImportError:
+    hasCuda = False
 
 ## Documentation for fatboyDatabase
 #
@@ -34,6 +42,8 @@ class fatboyDatabase:
     _version = superFATBOY.__version__
     _build = superFATBOY.__build__
     _tempdir = "temp-fatboy" #Default in in CWD
+    _tempdirLock = "fatboy.lock" #lock file in temp dir: "<host> <pid>" of the run using it
+    _ownsTempdir = False
 
     ## Constants
     MODE_IMAGE = 0
@@ -88,16 +98,33 @@ class fatboyDatabase:
     #end _initialize_dicts_and_lists
 
     ## Add a new slitmask with new shape after e.g. rectification or resampling
-    def addNewSlitmask(self, oldSlitmask, newData, pname):
-        slitmask = fatboySpecCalib(pname, "slitmask", oldSlitmask, data=newData, tagname=oldSlitmask._id, log=self._log)
+    def addNewSlitmask(self, oldSlitmask, newData, pname, tagname=None, objectTag=None):
+        if (tagname is None):
+            tagname = oldSlitmask._id
+        slitmask = fatboySpecCalib(pname, "slitmask", oldSlitmask, data=newData, tagname=tagname, log=self._log)
         slitmask.setProperty("specmode", oldSlitmask.getProperty("specmode"))
         slitmask.setProperty("dispersion", oldSlitmask.getProperty("dispersion"))
+        if (objectTag is not None):
+            #Only visible to this object (e.g. a slitmask rectified with this object's transform).
+            #Assign a new list - _objectTags is shared with the source calib.
+            slitmask._objectTags = [objectTag]
         self.appendCalib(slitmask)
         return slitmask
     #end addNewSlitmask
 
     ## Append a master calibration frame
-    def appendCalib(self, calib):
+    def appendCalib(self, calib, inputs=None):
+        #Record the provenance of the master calibration in the run summary.  inputs = the frames it was built from, if known.
+        try:
+            ninputs = len(inputs) if inputs is not None else None
+            if (ninputs is None and calib.hasHeaderValue('NCOMBINE')):
+                ninputs = int(float(calib.getHeaderValue('NCOMBINE')))
+            #A master read from disk has no data in memory yet; one made by a process does
+            fromDisk = (getattr(calib, '_data', None) is None and calib.getFilename() is not None and os.access(calib.getFilename(), os.F_OK))
+            self._shortlog.addCalib(calib.getFullId(), obstype=str(calib.getObsType(True)), shape=(tuple(calib.getShape()) if calib.getShape() is not None else None),
+                                    source=("read from disk" if fromDisk else "built"), ninputs=ninputs)
+        except Exception:
+            pass
         calib.setDatabaseCallback(self) #set pointer back to this fdb for memory management purposes
         calib.setGPUMode(self._gpumode)
         self._calibs.append(calib)
@@ -232,12 +259,94 @@ class fatboyDatabase:
             self._log.writeLog(__name__, "Backed up "+str(freed)+" images to disk temporarily to free up memory space.")
     #end checkMemoryManagement
 
-    #clean up - remove temp-fatboy dir
+    #clean up - remove this run's temp dir (never one another run is using)
     def cleanUp(self):
-        #clean up any this run
-        if (os.access(self._tempdir, os.F_OK)):
+        if (self._ownsTempdir and os.access(self._tempdir, os.F_OK)):
             shutil.rmtree(self._tempdir)
+            self._ownsTempdir = False
     #end cleanUp
+
+    #Return (host, pid) from the lock file in a temp dir, or None
+    def readTempdirLock(self, tempdir):
+        try:
+            tokens = open(tempdir+"/"+self._tempdirLock).read().split()
+            return (tokens[0], int(tokens[1]))
+        except Exception:
+            return None
+    #end readTempdirLock
+
+    #True if the temp dir is held by another run that is still alive.  A lock from another host can't be
+    #checked, so it counts as in use.
+    def tempdirInUse(self, tempdir):
+        lock = self.readTempdirLock(tempdir)
+        if (lock is None):
+            return False
+        (host, pid) = lock
+        if (host != socket.gethostname()):
+            return True
+        if (pid == os.getpid()):
+            return False
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+    #end tempdirInUse
+
+    #Remove <tempdir>-<pid> dirs left by runs that crashed or were killed, so they do not pile up.  Only dirs whose
+    #lock names this host and a process that no longer exists are removed; a dir with no lock (a run that is just
+    #starting) is removed only when it is over an hour old, and one locked from another host is left alone.
+    def removeStaleTempdirs(self):
+        for d in glob.glob(self._tempdir+"-*"):
+            suffix = d[len(self._tempdir)+1:]
+            if (not suffix.isdigit() or not os.path.isdir(d)):
+                continue
+            lock = self.readTempdirLock(d)
+            if (lock is None):
+                try:
+                    stale = (time.time()-os.path.getmtime(d) > 3600)
+                except OSError:
+                    continue
+            else:
+                stale = (lock[0] == socket.gethostname() and not self.tempdirInUse(d))
+            if (stale):
+                shutil.rmtree(d, ignore_errors=True)
+                print("fatboyDatabase::setupTempdir> Removed temp dir "+d+" left by an earlier run.")
+                self._log.writeLog(__name__, "Removed temp dir "+d+" left by an earlier run.")
+    #end removeStaleTempdirs
+
+    #Claim the temp dir for this run.  One left by a finished or crashed run is cleared and reused; one in use
+    #by another live run (e.g. a second dataset started from the same directory) is left alone and this run
+    #uses <tempdir>-<pid> instead.
+    def setupTempdir(self):
+        if (self.getParam('tempdir') is not None):
+            self._tempdir = str(self.getParam('tempdir'))
+        self.removeStaleTempdirs()
+        for attempt in range(2):
+            if (self.tempdirInUse(self._tempdir)):
+                newdir = self._tempdir+"-"+str(os.getpid())
+                print("fatboyDatabase::setupTempdir> WARNING: temp dir "+self._tempdir+" is in use by another run "+str(self.readTempdirLock(self._tempdir))+".  Using "+newdir+" instead.")
+                self._log.writeLog(__name__, "temp dir "+self._tempdir+" is in use by another run "+str(self.readTempdirLock(self._tempdir))+".  Using "+newdir+" instead.", type=fatboyLog.WARNING)
+                self._tempdir = newdir
+            #clean up any previous run
+            if (os.access(self._tempdir, os.F_OK)):
+                shutil.rmtree(self._tempdir, ignore_errors=True)
+            os.makedirs(self._tempdir, 0o755, exist_ok=True)
+            #Create the lock atomically; if another run starting at the same moment got there first, go around again
+            try:
+                fd = os.open(self._tempdir+"/"+self._tempdirLock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+                os.write(fd, (socket.gethostname()+" "+str(os.getpid())+"\n").encode())
+                os.close(fd)
+                self._ownsTempdir = True
+                return
+            except FileExistsError:
+                continue
+        print("fatboyDatabase::setupTempdir> ERROR: could not claim a temp dir ("+self._tempdir+")!")
+        self._log.writeLog(__name__, "could not claim a temp dir ("+self._tempdir+")!", type=fatboyLog.ERROR)
+        sys.exit(-1)
+    #end setupTempdir
 
     ## decrement memory count.  called from disable
     def decrementMemoryCount(self):
@@ -248,7 +357,13 @@ class fatboyDatabase:
     def execute(self):
         self.executeQueries() #add results of XML queries to database
         self.preprocessAll() #read and preprocess data
-        self.executeProcesses() #execute processes
+        try:
+            self.executeProcesses() #execute processes
+        except BaseException:
+            #Ctrl-C or a crash: leave a summary of what was done so far
+            self._shortlog.markFinished(interrupted=True)
+            self._shortlog.write()
+            raise
         self.cleanUp() #Clean up - remove temp-fatboy dir
     #end execute
 
@@ -260,7 +375,7 @@ class fatboyDatabase:
             self._db.extend(query.executeQuery())
         print("fatboyDatabase::executeQueries> Found "+str(len(self._db))+" images.")
         self._log.writeLog(__name__, "Found "+str(len(self._db))+" images.", verbosity=fatboyLog.BRIEF)
-        self._shortlog.writeLog(__name__, "Execute "+str(len(self._queries))+" queries: "+str(time.time()-tt)+"; Total: "+str(time.time()-self._t), printCaller=False, tabLevel=1)
+        self._shortlog.progress("Executed "+str(len(self._queries))+" queries: "+str(len(self._db))+" images found ("+formatNum(time.time()-tt)+" s)")
         for fdu in self._db:
             fdu.setDatabaseCallback(self) #set pointer back to this fdb for memory management purposes
         if (self._verbosity == fatboyLog.VERBOSE):
@@ -279,6 +394,12 @@ class fatboyDatabase:
             isCalibs = True
         nobjects = len(fdus)
         ni = 0
+        #Header information for the run summary
+        ncalibsIn = len([f for f in self.getFDUs() if f.getObsType(True) != fatboyDataUnit.FDU_TYPE_OBJECT])
+        self._shortlog.setInfo(mode=("GPU mode" if self._gpumode else "CPU mode"))
+        self._shortlog.setCounts(object_frames=nobjects, calibration_frames=ncalibsIn, master_calibrations_supplied=len(self._calibs))
+        self._shortlog.progress("Processing "+str(nobjects)+" frame(s) with "+str(len(self._processes))+" processes")
+        self._shortlog.write()
         #First loop over images
         for image in fdus:
             ni += 1
@@ -286,7 +407,7 @@ class fatboyDatabase:
             writeShortLogTimer = False
             print("Processing image "+image.getShortName()+", id="+image.getFullId()+" ("+str(ni)+" of "+str(nobjects)+")")
             self._log.writeLog(__name__, "Processing image "+image.getShortName()+", id="+image.getFullId()+" ("+str(ni)+" of "+str(nobjects)+")")
-            self._shortlog.writeLog(__name__, "Processing image "+image.getShortName()+", id="+image.getFullId()+" ("+str(ni)+" of "+str(nobjects)+")")
+            self._shortlog.progress("Processing image "+image.getShortName()+", id="+image.getFullId()+" ("+str(ni)+" of "+str(nobjects)+")")
             #Setup list of previously done image processes to recursively process calibs
             prevProcesses = []
             #Second loop over image-level processes
@@ -321,10 +442,11 @@ class fatboyDatabase:
                 #Execute the process on each image
                 print("\tPerforming process "+str(process._pname))
                 self._log.writeLog(__name__, "Performing process "+str(process._pname), printCaller=False, tabLevel=1)
-                self._shortlog.writeLog(__name__, "Performing process "+str(process._pname), printCaller=False, tabLevel=1)
+                self._shortlog.progress("Performing process "+str(process._pname), level=1)
                 #set default options
                 process.setDefaultOptions()
-                #execute process
+                #execute process (timed: the time in nested executions for calibrations is attributed to their processes)
+                sumToken = self._shortlog.startProcess(process._pname, image.getFullId(), "frame")
                 try:
                     #Check if only calibs should be created
                     if (process.getOption("create_calib_only", image.getTag()).lower() == "yes"):
@@ -340,13 +462,38 @@ class fatboyDatabase:
                 except Exception as ex:
                     print("ERROR: process "+str(process._pname)+" FAILED with EXCEPTION: "+str(ex))
                     self._log.writeLog(__name__, "process "+str(process._pname)+" FAILED with EXCEPTION: "+str(ex), type=fatboyLog.ERROR)
-                    self._shortlog.writeLog(__name__, "process "+str(process._pname)+" FAILED with EXCEPTION: "+str(ex), type=fatboyLog.ERROR)
+                    self._shortlog.addMessage("error", "process "+str(process._pname)+" FAILED with EXCEPTION: "+str(ex))
                     print("This traceback should be sent to Craig for debugging!")
                     traceback.print_exc()
-                    input("Press ENTER to continue")
+                    if (self.getParam('interactive_on_error').lower() == "yes"):
+                        try:
+                            input("Press ENTER to continue")
+                        except EOFError:
+                            #No interactive terminal attached (e.g. an unattended/scripted run) --
+                            #just continue rather than crash the whole batch on top of the error.
+                            pass
+                    #The process crashed partway through, so its data state is unknown -- disable
+                    #this FDU rather than risk running later processes on a half-mutated image.
+                    image.disable()
                     success = False
+                self._shortlog.endProcess(sumToken, success=bool(success))
+                if (success and process.getOption("create_calib_only", image.getTag()).lower() != "yes" and image.inUse):
+                    #Sanity check: don't just trust a process's reported success.  A process that
+                    #returns True while leaving the FDU with broken/missing data should fail here,
+                    #at the point where it actually broke, rather than silently propagating bad
+                    #state through the rest of the process chain until something unrelated crashes.
+                    try:
+                        d = image.getData()
+                        if (d is None or d.size == 0):
+                            raise ValueError("process left FDU with no data")
+                    except Exception as ex:
+                        print("ERROR: process "+str(process._pname)+" reported success but left "+image.getFullId()+" with invalid data ("+str(ex)+").  Discarding image!")
+                        self._log.writeLog(__name__, "process "+str(process._pname)+" reported success but left "+image.getFullId()+" with invalid data ("+str(ex)+").  Discarding image!", type=fatboyLog.ERROR)
+                        image.disable()
+                        success = False
                 if (not success):
                     #execute failed!  Presumably fdu has been disabled. continue here
+                    self._shortlog.frameDisabled(image.getFullId(), process=process._pname)
                     continue
                 #add process name to _processHistory for this FDU
                 #image.addProcessToHistory(process._pname)
@@ -360,17 +507,17 @@ class fatboyDatabase:
                 #add process to list
                 prevProcesses.append(process)
             if (writeShortLogTimer):
-                self._shortlog.writeLog(__name__, "Time: "+str(time.time()-tt)+"; Total: "+str(time.time()-self._t), printCaller=False, tabLevel=1)
+                self._shortlog.progress("Done with "+image.getFullId()+": "+formatNum(time.time()-tt)+" s (total "+formatNum(time.time()-self._t)+" s)", level=1)
+            self._shortlog.write() #rewrite the summary after every frame
             #Do not disable frames here - in case alignStack is not done and sky subtract is last step. 12/13/17
             #image.disable() #Free memory
         print("Total sep/sextractor time: "+str(self.totalSextractorTime))
-        self._shortlog.writeLog(__name__, "Total sep/sextractor time: "+str(self.totalSextractorTime), printCaller=False)
         print("Total read header time: "+str(self.totalReadHeaderTime))
-        self._shortlog.writeLog(__name__, "Total read header time: "+str(self.totalReadHeaderTime), printCaller=False)
         print("Total read data time: "+str(self.totalReadDataTime))
-        self._shortlog.writeLog(__name__, "Total read data time: "+str(self.totalReadDataTime), printCaller=False)
         print("Total time: "+str(time.time()-self._t))
-        self._shortlog.writeLog(__name__, "Total time: "+str(time.time()-self._t), printCaller=False)
+        self._shortlog.progress("Total time "+formatNum(time.time()-self._t)+" s (reading headers "+formatNum(self.totalReadHeaderTime)+" s, reading data "+formatNum(self.totalReadDataTime)+" s, sextractor "+formatNum(self.totalSextractorTime)+" s)")
+        self._shortlog.markFinished()
+        self._shortlog.write()
     #end executeProcesses
 
     ## Return list of calibration FDUs in use and matching specified criteria
@@ -752,6 +899,11 @@ class fatboyDatabase:
         return self._shortlog
     #end getShortLog
 
+    ## Return the run summary (what used to be the short log)
+    def getSummary(self):
+        return self._shortlog
+    #end getSummary
+
     ## Return list of FDUs in use and matching specified criteria and sorted by index number -- for use in finding skies and newfirm latent masking
     def getSortedFDUs(self, ident=None, obstype=None, filter=None, section=None, exptime=None, tag=None, shape=None, properties=None, headerVals=None, sortby='full', inUse=True):
         if (tag is not None and isinstance(tag, list)):
@@ -834,8 +986,8 @@ class fatboyDatabase:
                 self._log.writeLog(__name__, fdu.getFullId()+" has no header keyword "+sortby+". It will not be used for onsource sky!", type=fatboyLog.WARNING)
                 continue
             fdus.append(fdu)
-        sortedi = array(indices).argsort()
-        fdus = array(fdus)[sortedi]
+        sortedi = np.array(indices).argsort()
+        fdus = np.array(fdus)[sortedi]
         return fdus.tolist()
     #end getSortedFDUs
 
@@ -989,7 +1141,7 @@ class fatboyDatabase:
     #end getTaggedMasterCalib
 
     ## Return True if a master calibration frame matching this pname, obstype, and filename exists
-    def hasMasterCalib(self, pname=None, ident=None, obstype=None, filename=None):
+    def hasMasterCalib(self, pname=None, ident=None, obstype=None, filename=None, section=None):
         #pname = process name that created it, e.g. darkSubtract for a masterDark
         for calib in self._calibs:
             if (not calib.inUse):
@@ -1025,17 +1177,11 @@ class fatboyDatabase:
 
     ## Initialization method
     def initialize(self):
-        if (self.getParam('tempdir') is not None):
-            self._tempdir = self.getParam('tempdir')
-        #clean up any previous runs
-        if (os.access(self._tempdir, os.F_OK)):
-            shutil.rmtree(self._tempdir)
-        #remake temp-fatboy
-        if (not os.access(self._tempdir, os.F_OK)):
-            os.makedirs(self._tempdir,0o755)
         self.parseXML()
         self.setDefaultParams() #set default param values
         self.autoDetectNumericalParams() #detect ints and floats
+        #Set up temp dir only now: the tempdir param is not known until the XML is parsed
+        self.setupTempdir()
         #set nx parameter in imcombine and gpu_imcombine based on memory_image_limit
         nx = 64
         if (self.getParam('memory_image_limit') is not None):
@@ -1059,10 +1205,34 @@ class fatboyDatabase:
     def initializeAll(self):
         print("fatboyDatabase::initializeAll> reading header information and initializing...")
         self._log.writeLog(__name__, "reading header information and initializing...")
-        for fdu in self.getFDUs(): #use getFDUs to ignore disabled fdus
-            fdu.readHeader() #Read header of each FDU
-            fdu.initialize() #Initialize each FDU
-            fdu.reformatData() #reformat F2 style (1,2048,2048) data as (2048,2048)
+        fdus = self.getFDUs() #use getFDUs to ignore disabled fdus
+        nfailed = 0
+        for fdu in fdus:
+            try:
+                fdu.readHeader() #Read header of each FDU
+                fdu.initialize() #Initialize each FDU
+                fdu.reformatData() #reformat F2 style (1,2048,2048) data as (2048,2048)
+            except Exception as ex:
+                #A single unreadable/malformed FITS file should not take down a whole night's
+                #reduction -- disable just this FDU, log it loudly, and keep going.
+                nfailed += 1
+                print("fatboyDatabase::initializeAll> ERROR: Could not initialize "+fdu.getFilename()+": "+str(ex)+".  Disabling this FDU.")
+                self._log.writeLog(__name__, "Could not initialize "+fdu.getFilename()+": "+str(ex)+".  Disabling this FDU.", type=fatboyLog.ERROR)
+                traceback.print_exc()
+                fdu.disable()
+        if (nfailed > 0):
+            print("fatboyDatabase::initializeAll> WARNING: "+str(nfailed)+" of "+str(len(fdus))+" files failed to initialize and were disabled.  See errors above.")
+            self._log.writeLog(__name__, str(nfailed)+" of "+str(len(fdus))+" files failed to initialize and were disabled.", type=fatboyLog.WARNING)
+            maxfailures = int(self.getParam('max_init_failures'))
+            if (nfailed > maxfailures or nfailed == len(fdus)):
+                #More than a handful of failures (or literally every file, even if that's a small
+                #number) is unlikely to be "a few bad frames" among many good ones -- far more
+                #likely a misconfiguration (wrong directory, wrong instrument, bad file list) that
+                #needs a human to fix, so fail loudly rather than silently continuing on with
+                #whatever is left.
+                print("fatboyDatabase::initializeAll> FATAL: "+str(nfailed)+" of "+str(len(fdus))+" input files failed to initialize (max_init_failures="+str(maxfailures)+").  This usually indicates a configuration or data problem rather than a few bad files -- see the errors above.  Exiting.")
+                self._log.writeLog(__name__, str(nfailed)+" of "+str(len(fdus))+" input files failed to initialize (max_init_failures="+str(maxfailures)+").  Exiting.", type=fatboyLog.ERROR)
+                sys.exit(-1)
     #end initializeAll
 
     ## Set up logging
@@ -1082,17 +1252,21 @@ class fatboyDatabase:
             self._log = fatboyLog(self._params['logfile'], logdir=logdir, xmlName=self._config, verbosity=self._verbosity)
         else:
             self._log = fatboyLog(filename=None, logdir=logdir, xmlName=self._config, verbosity = self._verbosity)
-        if ('shortlog' in self._params):
-            self._shortlog = fatboyLog(self._params['shortlog'], logdir=logdir, xmlName=self._config, shortLog=True)
-        else:
-            self._shortlog = fatboyLog(filename=None, logdir=logdir, xmlName=self._config, shortLog=True)
+        #The run summary (formerly the short log): process times, QA, calibrations, warnings and errors per object, checks
+        summaryName = None
+        if ('summarylog' in self._params):
+            summaryName = self._params['summarylog']
+        elif ('shortlog' in self._params):
+            summaryName = self._params['shortlog']
+        self._shortlog = fatboySummary(summaryName, logdir=logdir, xmlName=self._config, info=dict(version=self._version, mode=("GPU mode" if self._gpumode else "CPU mode")))
+        fatboyLog._sink = self._shortlog #warnings and errors from every log go to the summary
         print("superFATBOY v"+self._version)
         print("build date: "+self._build)
         self._log.writeLog(__name__, "superFATBOY v"+self._version, printCaller=False)
         self._log.writeLog(__name__, "build date: "+self._build, printCaller=False)
         if (hasCuda and not superFATBOY.threaded()):
-            print("Using CUDA_DEVICE "+pycuda.autoinit.device.name())
-            self._log.writeLog(__name__, "Using CUDA_DEVICE "+pycuda.autoinit.device.name(), printCaller=False)
+            print("Using CUDA device.")
+            self._log.writeLog(__name__, "Using CUDA device.", printCaller=False)
     #end initializeLog
 
     ## XML Parser
@@ -1180,7 +1354,7 @@ class fatboyDatabase:
                     result = fatboyQuery(query, log=self._log, datatypeDict=self._datatypeDict)
                     if (result is not None):
                         self._queries.append(result)
-        self._shortlog.writeLog(__name__, "XML Queries: "+str(time.time()-tt)+"; Total: "+str(time.time()-self._t), printCaller=False, tabLevel=1)
+        self._shortlog.progress("Parsed the XML queries ("+formatNum(time.time()-tt)+" s)")
 
         self.setupProcessDict() #Create dict of process classes here
         tt = time.time();
@@ -1218,7 +1392,8 @@ class fatboyDatabase:
                 histName += "::"+process.getOption("pass_number")
             self._processDict[histName] = process
 
-        self._shortlog.writeLog(__name__, "XML Processes: "+str(time.time()-tt)+"; Total: "+str(time.time()-self._t), printCaller=False, tabLevel=1)
+        self._shortlog.setProcessNames([process._pname for process in self._processes])
+        self._shortlog.progress("Parsed the XML processes: "+", ".join(process._pname for process in self._processes))
     #end parseXML
 
     ## Perform all rejection criteria given before processing starts
@@ -1273,11 +1448,9 @@ class fatboyDatabase:
             for fdu in self.getFDUs(): #use getFDUs to ignore disabled fdus
                 fdu.setGPUMode(self._gpumode) #update gpu mode of all files
         if (self._gpumode):
-            try:
-                import pycuda.driver as drv
-            except Exception:
-                print("fatboyDatabase::preprocessAll> ERROR: GPU mode set to ON but PyCUDA not installed!  Exiting!")
-                self._log.writeLog(__name__, "GPU mode set to ON but PyCUDA not installed!  Exiting!", type=fatboyLog.ERROR)
+            if not hasCuda:
+                print("fatboyDatabase::preprocessAll> ERROR: GPU mode set to ON but CuPy not installed!  Exiting!")
+                self._log.writeLog(__name__, "GPU mode set to ON but CuPy not installed!  Exiting!", type=fatboyLog.ERROR)
                 sys.exit(-1)
         self.checkFiles() #Check for existence of files
         self.setMEF() #Set the proper MEF extensions
@@ -1338,7 +1511,11 @@ class fatboyDatabase:
         qsDict = dict()
         if (not os.access(self._params['quick_start_file'], os.F_OK)):
             return qsDict
-        qslines = readFileIntoList(self._params['quick_start_file'])
+        #Shared lock: another run from the same directory may be appending to this file
+        with open(self._params['quick_start_file']) as qslock:
+            fcntl.flock(qslock, fcntl.LOCK_SH)
+            qslines = readFileIntoList(self._params['quick_start_file'])
+            fcntl.flock(qslock, fcntl.LOCK_UN)
         for line in qslines:
             #Check for bad data
             qstokens = line.split()
@@ -1374,6 +1551,13 @@ class fatboyDatabase:
         self._params.setdefault('mef_extension', None)
         self._params.setdefault('overwrite_files','no')
         self._params.setdefault('quick_start_file', None)
+        #If yes, pause for user input when a process raises an unexpected exception, in case a
+        #human is watching and can intervene.  Defaults to no since most runs are unattended.
+        self._params.setdefault('interactive_on_error', 'no')
+        #If more than this many files fail to initialize (readHeader/initialize), treat it as a
+        #systemic problem (misconfiguration, wrong instrument, bad file list) rather than a few
+        #bad frames, and abort instead of continuing on with whatever is left.
+        self._params.setdefault('max_init_failures', '3')
 
         #FITS Keywords
         self._params.setdefault('date_keyword',['DATE', 'DATE-OBS'])
@@ -1503,6 +1687,8 @@ class fatboyDatabase:
     def writeQuickStart(self, qsDict):
         try:
             qsfile = open(self._params['quick_start_file'], 'a')
+            #Exclusive lock so two runs from the same directory don't interleave lines; released on close
+            fcntl.flock(qsfile, fcntl.LOCK_EX)
         except Exception as ex:
             print("fatboyDatabase::writeQuickStart> Error: could not open file "+self._params['quick_start_file']+" for writing!")
             self._log.writeLog(__name__, "could not open file "+self._params['quick_start_file']+" for writing!", type=fatboyLog.ERROR)

@@ -12,6 +12,9 @@ class createMasterArclampProcess(fatboyProcess):
 
     #Convenience method so that code doesn't have to be rewritten several times in getCalib
     def createMasterArclamp(self, fdu, lamps, properties):
+        if not lamps:
+            print("createMasterArclampProcess::createMasterArclamp> ERROR: No arclamps provided!")
+            return None
         #imcombine individual arclamp files
         masterLamp = None
         mlfilename = None
@@ -87,14 +90,14 @@ class createMasterArclampProcess(fatboyProcess):
                 #Method is named for flat but reuse same method
                 nm = noisemaps_mflat_dome_on_off_gpu(data, offData, ncomb1, ncomb2)
             else:
-                nm = sqrt(abs(data/ncomb1)+abs(offData/ncomb2))
+                nm = np.sqrt(np.abs(data/ncomb1)+np.abs(offData/ncomb2))
             #Now subtract off lamps
             data -= offData
             offData = None #free memory
             #If output written to disk, update FITS file with difference
             if (mlfilename is not None):
                 mlamp = pyfits.open(mlfilename, "update")
-                mlamp[onLamps[0]._mef].data = data
+                mlamp[onLamps[0]._mef].data = cp.asnumpy(data)
                 mlamp.verify('silentfix')
                 mlamp.flush()
                 mlamp.close()
@@ -110,7 +113,7 @@ class createMasterArclampProcess(fatboyProcess):
             if (self._fdb.getGPUMode()):
                 nm = createNoisemap(masterLamp.getData(), ncomb)
             else:
-                nm = sqrt(masterLamp.getData()/ncomb)
+                nm = np.sqrt(np.abs(masterLamp.getData()/ncomb))
             masterLamp.tagDataAs("noisemap", nm)
         #Set properties here
         masterLamp.setType("master_arclamp", True)
@@ -160,8 +163,10 @@ class createMasterArclampProcess(fatboyProcess):
             #Failed to obtain master master arclamp frame
             #Issue error message but do not disable FDUs as they may still be able to be processed with arclamps
             print("createMasterArclampProcess::execute> Warning: Could not create Master Arclamp frame for "+fdu.getFullId())
-            self._log.writeLog(__name__, "Could not create Master Arclamp frame for "+fdu.getFullId(), type=fatboyLog.WARNING)
-            return False
+            self._log.writeLog(__name__, "Could not create Master Arclamp frame for "+fdu.getFullId()+".  Continuing without one (e.g. a standard taken with no arclamps, calibrated from skylines).", type=fatboyLog.WARNING)
+            #Return True: not having an arclamp must not stop the frame going through the rest of the chain.
+            #Processes that need one report it themselves.
+            return True
 
         #Nothing else to do here as masterLamp has been added to database!
         return True
@@ -309,6 +314,7 @@ class createMasterArclampProcess(fatboyProcess):
 
         headerVals = dict()
         headerVals['grism_keyword'] = fdu.grism
+        fdu.addMaskMatch(headerVals)
 
         properties = dict()
         properties['specmode'] = fdu.getProperty("specmode")

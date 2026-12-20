@@ -1,3 +1,4 @@
+import numpy as np
 from superFATBOY.fatboyCalib import fatboyCalib
 from superFATBOY.fatboyDataUnit import fatboyDataUnit
 from superFATBOY.fatboyImage import fatboyImage
@@ -66,7 +67,7 @@ class biasSubtractProcess(fatboyProcess):
                 if (self._fdb.getGPUMode()):
                     nm = createNoisemap(masterBias.getData(), ncomb)
                 else:
-                    nm = sqrt(masterBias.getData()/ncomb)
+                    nm = np.sqrt(np.abs(masterBias.getData()/ncomb))
                 masterBias.tagDataAs("noisemap", nm)
                 masterBias.writeTo(nmfile, tag="noisemap")
 
@@ -109,7 +110,15 @@ class biasSubtractProcess(fatboyProcess):
             self.updateNoisemap(fdu, masterBias)
 
         #make sure both are floating point before subtracting
-        fdu.updateData(float32(fdu.getData())-float32(masterBias.getData()))
+        #Hold local references to both arrays: reading one from disk can make the memory manager page the other
+        #out (memory_image_limit), and getData() would then hand back a numpy copy next to a CuPy one.
+        data = fdu.getData()
+        mdata = masterBias.getData()
+        if (self._fdb.getGPUMode()):
+            data = cp.asarray(data.astype(np.float32))
+            mdata = cp.asarray(mdata.astype(np.float32))
+            masterBias.updateData(mdata)
+        fdu.updateData(data.astype(np.float32)-mdata.astype(np.float32))
         fdu._header.add_history('Bias subtracted using '+masterBias._id)
         return True
     #end execute
@@ -226,15 +235,15 @@ class biasSubtractProcess(fatboyProcess):
             if (self._fdb.getGPUMode()):
                 nm = createNoisemap(masterBias.getData(), ncomb)
             else:
-                nm = sqrt(masterBias.getData()/ncomb)
+                nm = np.sqrt(np.abs(masterBias.getData()/ncomb))
             masterBias.tagDataAs("noisemap", nm)
         #Get this FDU's noisemap
         nm = fdu.getData(tag="noisemap")
-        #Propagate noisemaps.  For subtraction, dz = sqrt(dx^2 + dy^2)
+        #Propagate noisemaps.  For subtraction, dz = np.sqrt(dx^2 + dy^2)
         if (self._fdb.getGPUMode()):
             nm = noisemaps_ds_gpu(fdu.getData(tag="noisemap"), masterBias.getData("noisemap"))
         else:
-            nm = sqrt(fdu.getData(tag="noisemap")**2+masterBias.getData("noisemap")**2)
+            nm = np.sqrt(fdu.getData(tag="noisemap")**2+masterBias.getData("noisemap")**2)
         fdu.tagDataAs("noisemap", nm)
     #end updateNoisemap
 

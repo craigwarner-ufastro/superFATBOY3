@@ -1,3 +1,4 @@
+import numpy as np
 from superFATBOY.fatboyDataUnit import fatboyDataUnit
 from superFATBOY.fatboyImage import fatboyImage
 from superFATBOY.fatboyLibs import *
@@ -5,6 +6,13 @@ from superFATBOY.fatboyLog import fatboyLog
 from superFATBOY.fatboyProcess import fatboyProcess
 from superFATBOY.datatypeExtensions.fatboySpecCalib import fatboySpecCalib
 from superFATBOY import gpu_imcombine, imcombine
+import math
+
+#Host (numpy) copy of an array that may be on the GPU (CuPy)
+def toHost(x):
+    if (hasattr(x, "get") and not isinstance(x, np.ndarray)):
+        return x.get()
+    return x
 
 usePlot = True
 try:
@@ -76,6 +84,16 @@ class megaraSkySubtractProcess(fatboyProcess):
         skyData = []
         cleanData = []
         nmData = []
+        #Arrays sliced for every fiber below, fetched to the CPU once (in GPU mode some live on the device while the
+        #slitmask is on the host)
+        smIn = slitmask.getData(force_cpu=True)
+        dataIn = fdu.getData(force_cpu=True)
+        cleanIn = None
+        nmIn = None
+        if (fdu.hasProperty("cleanFrame")):
+            cleanIn = fdu.getData(tag="cleanFrame", force_cpu=True)
+        if (fdu.hasProperty("noisemap")):
+            nmIn = fdu.getData(tag="noisemap", force_cpu=True)
         #Loop over bottom, top sections
         for section in skyFibers:
             fiberList = skyFibers[section]
@@ -93,38 +111,38 @@ class megaraSkySubtractProcess(fatboyProcess):
             for idx in fiberList:
                 j = idx-1 #index starts at 0 for ylos, yhis
                 if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                    #currMask = ones(fdu.getData(tag="resampled")[ylos[j]:yhis[j]+1,:].shape, dtype=bool)
+                    #currMask = np.ones(fdu.getData(tag="resampled")[ylos[j]:yhis[j]+1,:].shape, dtype=bool)
                     #fiber = (fdu.getData(tag="resampled")[ylos[j]:yhis[j]+1,:]).copy()*currMask
-                    currMask = (slitmask.getData()[ylos[j]:yhis[j]+1,:] == idx)
-                    fiber = (fdu.getData()[ylos[j]:yhis[j]+1,:]).copy()*currMask
+                    currMask = (smIn[ylos[j]:yhis[j]+1,:] == idx)
+                    fiber = (dataIn[ylos[j]:yhis[j]+1,:]).copy()*currMask
                     fiber = fiber.sum(0)
                     fiber = fiber.reshape((1, fiber.size))
                     if (fdu.hasProperty("cleanFrame")):
-                        cf = (fdu.getData(tag="cleanFrame")[ylos[j]:yhis[j]+1,:]).copy()*currMask
+                        cf = (cleanIn[ylos[j]:yhis[j]+1,:]).copy()*currMask
                         cf = cf.sum(0)
                         cf = cf.reshape((1, cf.size))
                         cleanFibers.append(cf)
                     if (fdu.hasProperty("noisemap")):
                         #Square noisemap
-                        nm = ((fdu.getData(tag="noisemap")[ylos[j]:yhis[j]+1,:]).copy()*currMask)**2
+                        nm = ((nmIn[ylos[j]:yhis[j]+1,:]).copy()*currMask)**2
                         nm = nm.sum(0)
                         nm = nm.reshape((1, nm.size))
                         nms.append(nm)
                 elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                    #currMask = ones(fdu.getData(tag="resampled")[ylos[j]:yhis[j]+1,:].shape, dtype=bool)
+                    #currMask = np.ones(fdu.getData(tag="resampled")[ylos[j]:yhis[j]+1,:].shape, dtype=bool)
                     #fiber = (fdu.getData(tag="resampled")[:,ylos[j]:yhis[j]+1]).copy()*currMask
-                    currMask = (slitmask.getData()[:,ylos[j]:yhis[j]+1] == idx)
-                    fiber = (fdu.getData()[:,ylos[j]:yhis[j]+1]).copy()*currMask
+                    currMask = (smIn[:,ylos[j]:yhis[j]+1] == idx)
+                    fiber = (dataIn[:,ylos[j]:yhis[j]+1]).copy()*currMask
                     fiber = fiber.sum(1)
                     fiber = fiber.reshape((fiber.size, 1))
                     if (fdu.hasProperty("cleanFrame")):
-                        cf = (fdu.getData(tag="cleanFrame")[:,ylos[j]:yhis[j]+1]).copy()*currMask
+                        cf = (cleanIn[:,ylos[j]:yhis[j]+1]).copy()*currMask
                         cf = cf.sum(1)
                         cf = cf.reshape((cf.size, 1))
                         cleanFibers.append(cf)
                     if (fdu.hasProperty("noisemap")):
                         #Square noisemap
-                        nm = ((fdu.getData(tag="noisemap")[:,ylos[j]:yhis[j]+1]).copy()*currMask)**2
+                        nm = ((nmIn[:,ylos[j]:yhis[j]+1]).copy()*currMask)**2
                         nm = nm.sum(1)
                         nm = nm.reshape((nm.size, 1))
                         nms.append(nm)
@@ -132,44 +150,45 @@ class megaraSkySubtractProcess(fatboyProcess):
 
             #imcombine object files and do NOT scale by median
             (skySection, header) = imcombine_method(fibers, outfile=None, method=combine_method, log=self._log, returnHeader=True, mode=gpu_imcombine.MODE_RAW)
+            skySection = toHost(skySection)
             skyData.append(skySection)
             if (fdu.hasProperty("cleanFrame")):
                 (cleanSection, header) = imcombine_method(cleanFibers, outfile=None, method=combine_method, log=self._log, returnHeader=True, mode=gpu_imcombine.MODE_RAW)
-                cleanData.append(cleanSection)
+                cleanData.append(toHost(cleanSection))
             if (fdu.hasProperty("noisemap")):
                 if (combine_method == 'median'):
                     #For median, sqrt(sky/n)
-                    nmData.append(sqrt(skySection/len(fibers)))
+                    nmData.append(np.sqrt(np.abs(skySection/len(fibers))))
                 else:
                     #For mean, dz = sqrt(sum(dx_i^2)/n)
                     (nmSection, header) = imcombine_method(nms, outfile=None, method="sum", log=self._log, returnHeader=True, mode=gpu_imcombine.MODE_RAW)
-                    nmData.append(sqrt(nmSection/len(fibers)))
+                    nmData.append(np.sqrt(toHost(nmSection)/len(fibers)))
 
         if (len(skyData) > 1):
-            #3D array
-            skyData = array(skyData)
+            #3D np.array
+            skyData = np.array(skyData)
         else:
-            #If only 1 sky created, make a 2d array
+            #If only 1 sky created, make a 2d np.array
             skyData = skyData[0]
 
         msname = "sky_"+fdu.getFullId()
         masterSky = fatboySpecCalib(self._pname, "master_sky", fdu, data=skyData, tagname=msname, log=self._log)
         if (fdu.hasProperty("cleanFrame")):
             if (len(cleanData) > 1):
-                #3D array
-                cleanData = array(cleanData)
+                #3D np.array
+                cleanData = np.array(cleanData)
             else:
-                #If only 1 sky created, make a 2d array
+                #If only 1 sky created, make a 2d np.array
                 cleanData = cleanData[0]
             #Tag noisemap
             masterSky.tagDataAs("cleanFrame", cleanData)
 
         if (fdu.hasProperty("noisemap")):
             if (len(nmData) > 1):
-                #3D array
-                nmData = array(nmData)
+                #3D np.array
+                nmData = np.array(nmData)
             else:
-                #If only 1 sky created, make a 2d array
+                #If only 1 sky created, make a 2d np.array
                 nmData = nmData[0]
             #Tag noisemap
             masterSky.tagDataAs("noisemap", nmData)
@@ -259,7 +278,7 @@ class megaraSkySubtractProcess(fatboyProcess):
 #      self.updateNoisemap(fdu, masterSky)
 #
 #    #subtract master sky and if "cleanFrame" exists, propagate it too
-#    fdu.updateData(float32(fdu.getData())-float32(masterSky.getData(tag="preSkySubtracted")))
+#    fdu.updateData(fdu.getData().astype(np.float32)-masterSky.getData(tag="preSkySubtracted").astype(np.float32))
 #    if (fdu.hasProperty("cleanFrame")):
 #      #If masterSky has tag cleanFrame_preSkySubtracted then use it.  This is an odd frame
 #      if (masterSky.hasProperty("cleanFrame_preSkySubtracted")):
@@ -528,7 +547,25 @@ class megaraSkySubtractProcess(fatboyProcess):
         if (not os.access(outdir+"/skySubtracted", os.F_OK)):
             os.mkdir(outdir+"/skySubtracted",0o755)
 
-        skyData = masterSky.getData()
+        #Host copies of everything sliced per fiber below (see calculateMegaraSky)
+        skyAll = masterSky.getData(force_cpu=True)
+        cleanAll = None
+        if (masterSky.hasProperty("cleanFrame")):
+            cleanAll = masterSky.getData(tag="cleanFrame", force_cpu=True)
+        nmAll = None
+        if (doNM):
+            nmAll = masterSky.getData(tag="noisemap", force_cpu=True)
+        smIn = slitmask.getData(force_cpu=True)
+        dataIn = fdu.getData(force_cpu=True)
+        cleanIn = None
+        if (fdu.hasProperty("cleanFrame")):
+            cleanIn = fdu.getData(tag="cleanFrame", force_cpu=True)
+        nmIn = None
+        if (doNM):
+            nmIn = fdu.getData(tag="noisemap", force_cpu=True)
+        skyData = skyAll
+        cleanData = cleanAll
+        nmData = nmAll
         fiberList = fdu.getObjectFiberIndices()
         if (keepSkies):
             fiberList.extend(fdu.getSkyFiberIndices())
@@ -537,36 +574,38 @@ class megaraSkySubtractProcess(fatboyProcess):
         else:
             print("megaraSkySubtractProcess::skySubtract> Sky subtracting "+str(len(fiberList))+" object fibers only...")
             self._log.writeLog(__name__, "Sky subtracting "+str(len(fiberList))+" object fibers only...")
-        ssData = zeros(fdu.getData().shape, dtype=float32)
-        outmask = zeros(fdu.getData().shape, dtype=int16)
+        ssData = np.zeros(fdu.getData().shape, dtype=np.float32)
+        outmask = np.zeros(fdu.getData().shape, dtype=np.int16)
         if (fdu.hasProperty("cleanFrame")):
-            cleanSSData = zeros(fdu.getData().shape, dtype=float32)
+            cleanSSData = np.zeros(fdu.getData().shape, dtype=np.float32)
         if (doNM):
-            nmSSData = zeros(fdu.getData().shape, dtype=float32)
+            nmSSData = np.zeros(fdu.getData().shape, dtype=np.float32)
         for idx in fiberList:
             j = idx-1 #index starts at 0 for ylos, yhis
             if (len(skyData.shape) == 3):
                 #Both top and bottom skies are available
                 if (fdu.getFiber(idx).getSection() == 0):
                     #bottom half
-                    skyData = masterSky.getData()[0,:,:]
-                    cleanData = masterSky.getData(tag="cleanFrame")[0,:,:]
+                    skyData = skyAll[0,:,:]
+                    if (cleanAll is not None):
+                        cleanData = cleanAll[0,:,:]
                     if (doNM):
-                        nmData = masterSky.getData(tag="noisemap")[0,:,:]
+                        nmData = nmAll[0,:,:]
                 else:
                     #top half
-                    skyData = masterSky.getData()[1,:,:]
-                    cleanData = masterSky.getData(tag="cleanFrame")[1,:,:]
+                    skyData = skyAll[1,:,:]
+                    if (cleanAll is not None):
+                        cleanData = cleanAll[1,:,:]
                     if (doNM):
-                        nmData = masterSky.getData(tag="noisemap")[1,:,:]
+                        nmData = nmAll[1,:,:]
             if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                #currMask = ones(fdu.getData(tag="resampled")[ylos[j]:yhis[j]+1,:].shape, dtype=bool)
+                #currMask = np.ones(fdu.getData(tag="resampled")[ylos[j]:yhis[j]+1,:].shape, dtype=bool)
                 #fiber = (fdu.getData(tag="resampled")[ylos[j]:yhis[j]+1,:]).copy()
-                currMask = (slitmask.getData()[ylos[j]:yhis[j]+1,:] == idx)
-                fiber = (fdu.getData()[ylos[j]:yhis[j]+1,:]).copy()
-                cleanFiber = (fdu.getData(tag="cleanFrame")[ylos[j]:yhis[j]+1,:]).copy()
+                currMask = (smIn[ylos[j]:yhis[j]+1,:] == idx)
+                fiber = (dataIn[ylos[j]:yhis[j]+1,:]).copy()
+                cleanFiber = (cleanIn[ylos[j]:yhis[j]+1,:]).copy()
                 if (doNM):
-                    nmFiber = (fdu.getData(tag="noisemap")[ylos[j]:yhis[j]+1,:]).copy()
+                    nmFiber = (nmIn[ylos[j]:yhis[j]+1,:]).copy()
                 #plt.plot(fiber[0,:])
                 #plt.plot(skyData[0,:])
                 #plt.show()
@@ -585,7 +624,7 @@ class megaraSkySubtractProcess(fatboyProcess):
                 ssData[ylos[j]:yhis[j]+1,:] += (fiber-skyData*scale_factor)*currMask
                 cleanSSData[ylos[j]:yhis[j]+1,:] += (cleanFiber-cleanData*clean_factor)*currMask
                 if (doNM):
-                    nmSSData[ylos[j]:yhis[j]+1,:] += sqrt(nmFiber**2 + (nmData*scale_factor)**2)*currMask
+                    nmSSData[ylos[j]:yhis[j]+1,:] += np.sqrt(nmFiber**2 + (nmData*scale_factor)**2)*currMask
                 #update outmask
                 outmask[ylos[j]:yhis[j]+1,:][currMask] = idx
 
@@ -603,26 +642,29 @@ class megaraSkySubtractProcess(fatboyProcess):
                         plt.show()
                     plt.close()
             elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                #currMask = ones(fdu.getData(tag="resampled")[ylos[j]:yhis[j]+1,:].shape, dtype=bool)
+                #currMask = np.ones(fdu.getData(tag="resampled")[ylos[j]:yhis[j]+1,:].shape, dtype=bool)
                 #fiber = (fdu.getData(tag="resampled")[:,ylos[j]:yhis[j]+1]).copy()
-                currMask = (slitmask.getData()[:,ylos[j]:yhis[j]+1] == idx)
-                fiber = (fdu.getData()[:,ylos[j]:yhis[j]+1]).copy()
-                cleanFiber = (fdu.getData(tag="cleanFrame")[:,ylos[j]:yhis[j]+1]).copy()
+                currMask = (smIn[:,ylos[j]:yhis[j]+1] == idx)
+                fiber = (dataIn[:,ylos[j]:yhis[j]+1]).copy()
+                cleanFiber = (cleanIn[:,ylos[j]:yhis[j]+1]).copy()
                 if (doNM):
-                    nmFiber = (fdu.getData(tag="noisemap")[:,ylos[j]:yhis[j]+1]).copy()
+                    nmFiber = (nmIn[:,ylos[j]:yhis[j]+1]).copy()
                 #subtract sky and copy to ssData
                 #multiply by currMask after subtracting skyData as double check
                 #to ensure that everything outside this fiber is 0 and use +=
                 scale_factor = 1
+                clean_factor = 1
                 if (scaling == "peak"):
                     scale_factor = self.getPeakFactor(fiber.sum(1), skyData.sum(1))
+                    clean_factor = self.getPeakFactor(cleanFiber.sum(1), cleanData.sum(1))
                 elif (scaling == "skylines"):
                     #Sum to 1-d cuts before fitting skylines
                     scale_factor = self.getSkylineFactor(fiber.sum(1), skyData.sum(1), nlines)
+                    clean_factor = self.getSkylineFactor(cleanFiber.sum(1), cleanData.sum(1), nlines)
                 ssData[:,ylos[j]:yhis[j]+1] += (fiber-skyData*scale_factor)*currMask
                 cleanSSData[:,ylos[j]:yhis[j]+1] += (cleanFiber-cleanData*clean_factor)*currMask
                 if (doNM):
-                    nmSSData[:,ylos[j]:yhis[j]+1] += sqrt(nmFiber**2 + (nmData*scale_factor)**2)*currMask
+                    nmSSData[:,ylos[j]:yhis[j]+1] += np.sqrt(nmFiber**2 + (nmData*scale_factor)**2)*currMask
                 #update outmask
                 outmask[:,ylos[j]:yhis[j]+1][currMask] = idx
 
@@ -665,11 +707,11 @@ class megaraSkySubtractProcess(fatboyProcess):
             if (self._fdb.getGPUMode()):
                 nm = createNoisemap(masterSky.getData(), ncomb)
             else:
-                nm = sqrt(masterSky.getData()/ncomb)
+                nm = np.sqrt(np.abs(masterSky.getData()/ncomb))
             masterSky.tagDataAs("noisemap", nm)
         #Get this FDU's noisemap
         nm = fdu.getData(tag="noisemap")
-        #Propagate noisemaps.  For subtraction, dz = sqrt(dx^2 + dy^2)
+        #Propagate noisemaps.  For subtraction, dz = np.sqrt(dx^2 + dy^2)
         if (self._fdb.getGPUMode()):
             if (masterSky.hasProperty("noisemap_preSkySubtracted")):
                 nm = noisemaps_ds_gpu(fdu.getData(tag="noisemap"), masterSky.getData(tag="noisemap_preSkySubtracted"))
@@ -677,9 +719,9 @@ class megaraSkySubtractProcess(fatboyProcess):
                 nm = noisemaps_ds_gpu(fdu.getData(tag="noisemap"), masterSky.getData(tag="noisemap"))
         else:
             if (masterSky.hasProperty("noisemap_preSkySubtracted")):
-                nm = sqrt(fdu.getData(tag="noisemap")**2+masterSky.getData(tag="noisemap_preSkySubtracted")**2)
+                nm = np.sqrt(fdu.getData(tag="noisemap")**2+masterSky.getData(tag="noisemap_preSkySubtracted")**2)
             else:
-                nm = sqrt(fdu.getData(tag="noisemap")**2+masterSky.getData(tag="noisemap")**2)
+                nm = np.sqrt(fdu.getData(tag="noisemap")**2+masterSky.getData(tag="noisemap")**2)
         fdu.tagDataAs("noisemap", nm)
     #end updateNoisemap
 

@@ -4,8 +4,10 @@ from superFATBOY.fatboyLog import fatboyLog
 from superFATBOY.fatboyProcess import fatboyProcess
 from superFATBOY.datatypeExtensions.fatboySpecCalib import fatboySpecCalib
 from superFATBOY import gpu_imcombine, imcombine
-from numpy import *
+import numpy as np
+import math
 from scipy.optimize import leastsq
+from scipy.interpolate import UnivariateSpline
 from superFATBOY import gpu_drihizzle, drihizzle
 
 usePlot = True
@@ -31,6 +33,8 @@ class rectifyProcess(fatboyProcess):
 
         #Read options
         fit_order = int(self.getOption("fit_order", fdu.getTag()))
+        fit_function = self.getOption("fit_function", fdu.getTag()).lower()
+        spline_smoothing = float(self.getOption("spline_smoothing", fdu.getTag()))
         maxSpectra = int(self.getOption("max_continua_per_slit", fdu.getTag()))
         thresh = float(self.getOption("min_threshold", fdu.getTag()))
         minCovFrac = float(self.getOption("min_coverage_fraction", fdu.getTag()))
@@ -41,6 +45,7 @@ class rectifyProcess(fatboyProcess):
         find_xhi = self.getOption("continuum_find_xhi", fdu.getTag())
         maxSlope = float(self.getOption("sky_max_slope", fdu.getTag()))
         min_gauss_width = float(self.getOption("min_continuum_fwhm", fdu.getTag()))
+        maxTransformFactor = float(self.getOption("rectify_max_transform_factor", fdu.getTag()))
         if (self.getOption("use_zero_as_center_fitting", fdu.getTag()).lower() == "yes"):
             useCenterAsZero = True
 
@@ -76,10 +81,10 @@ class rectifyProcess(fatboyProcess):
         for j in range(len(rctfdus)):
             #Median filter then find continuum at sigma > 3, min width 5px
             if (rctfdus[j].dispersion == fdu.DISPERSION_HORIZONTAL):
-                oned = mediansmooth1d(sum(rctfdus[j].getData(tag="cleanFrame")[:,find_xlo:find_xhi], 1), 5)
+                oned = mediansmooth1d(np.sum(rctfdus[j].getData(tag="cleanFrame", force_cpu=True)[:,find_xlo:find_xhi], 1), 5)
             elif (rctfdus[j].dispersion == fdu.DISPERSION_VERTICAL):
-                oned = mediansmooth1d(sum(rctfdus[j].getData(tag="cleanFrame")[find_xlo:find_xhi,:], 0), 5)
-            #continuaList is an n x 2 array of [[ylo1, yhi1], [ylo2, yhi2], ...]
+                oned = mediansmooth1d(np.sum(rctfdus[j].getData(tag="cleanFrame", force_cpu=True)[find_xlo:find_xhi,:], 0), 5)
+            #continuaList is an n x 2 np.array of [[ylo1, yhi1], [ylo2, yhi2], ...]
             continuaList = extractSpectra(oned, sigma=thresh, width=5, nspec=maxSpectra)
             if (not rctfdus[j].hasProperty("use_only_positive")):
                 #Check the inverse of the data too for continua from the frame paired with
@@ -89,11 +94,11 @@ class rectifyProcess(fatboyProcess):
                     continuaList = -1*troughList
                 elif (troughList is not None):
                     #Use numpy concatenate
-                    continuaList = concatenate((continuaList, -1*troughList))
+                    continuaList = np.concatenate((continuaList, -1*troughList))
             if (continuaList is None):
                 continue
             #Reject continua outside of [trace_ylo:trace_yhi] range
-            keep = ones(len(continuaList), dtype=bool)
+            keep = np.ones(len(continuaList), dtype=bool)
             for i in range(len(continuaList)):
                 ylo = continuaList[i][0]
                 yhi = continuaList[i][1]
@@ -117,12 +122,12 @@ class rectifyProcess(fatboyProcess):
                         #xinit == -1 => find brightest part of continuum within middle half of chip
                         #Use first kept spectrum for this purpose
                         if (rctfdus[j].dispersion == fdu.DISPERSION_HORIZONTAL):
-                            zcut = mediansmooth1d(sum(rctfdus[j].getData(tag="cleanFrame")[ylo:yhi+1,:],0), 5)
+                            zcut = mediansmooth1d(np.sum(rctfdus[j].getData(tag="cleanFrame", force_cpu=True)[ylo:yhi+1,:],0), 5)
                         elif (rctfdus[j].dispersion == fdu.DISPERSION_VERTICAL):
-                            zcut = mediansmooth1d(sum(rctfdus[j].getData(tag="cleanFrame")[:,ylo:yhi+1], 1), 5)
+                            zcut = mediansmooth1d(np.sum(rctfdus[j].getData(tag="cleanFrame", force_cpu=True)[:,ylo:yhi+1], 1), 5)
                         xlo = int(zcut.size//4)
                         xhi = int(zcut.size*3//4)
-                        xinit = where(zcut == max(zcut[xlo:xhi]))[0][0]
+                        xinit = np.where(zcut == np.max(zcut[xlo:xhi]))[0][0]
                 else:
                     print("rectifyProcess::calcLongslitContinuaRectification> Continuum ["+str(ylo)+":"+str(yhi)+"] in "+rctfdus[j].getFullId()+" is outside of range ["+str(trace_ylo)+":"+str(trace_yhi)+"].  Ignoring!")
                     self._log.writeLog(__name__, "Continuum ["+str(ylo)+":"+str(yhi)+"] in "+rctfdus[j].getFullId()+" is outside of range ["+str(trace_ylo)+":"+str(trace_yhi)+"].  Ignoring!")
@@ -144,20 +149,31 @@ class rectifyProcess(fatboyProcess):
         #Set this up before looping over orders
         step = 5
         xs = list(range(xinit, xsize-50, step))+list(range(xinit-step, 50, -1*step))
-        #Index array used for fitting
-        yind = arange(ysize, dtype=float64)
+        #Index np.array used for fitting
+        yind = np.arange(ysize, dtype=np.float64)
+
+        #Per-datapoint diagnostic stats file, same convention as
+        #traceMOSContinuaRectification's stats_<fduid>.txt (see ptlog comment below for
+        #the code list).  slitidx column is always 0 here -- longslit has one continuum
+        #trace per FDU, no slitmask.
+        outdir = str(self._fdb.getParam("outputdir", fdu.getTag()))
+        if (not os.access(outdir+"/rectified", os.F_OK)):
+            os.mkdir(outdir+"/rectified",0o755)
+        statsfile = outdir+"/rectified/stats_"+fdu._id+".txt"
+        statsf = open(statsfile, 'w')
+        statsf.write("#fduid\tslitidx\tycen\tx\tcode\n")
 
         #Loop over FDUs
         for currFDU in rctfdus:
             if (not currFDU.hasProperty("continua_list")):
                 continue
             #Get qa data here
-            qaData = currFDU.getData(tag="cleanFrame").copy()
+            qaData = currFDU.getData(tag="cleanFrame", force_cpu=True).copy()
 
             #Loop over continua_list
             for (cylo, cyhi) in currFDU.getProperty("continua_list"):
                 #Create new copy of data here
-                currData = currFDU.getData(tag="cleanFrame").copy()
+                currData = currFDU.getData(tag="cleanFrame", force_cpu=True).copy()
                 isInverted = False
 
                 if (cylo < 0):
@@ -170,10 +186,10 @@ class rectifyProcess(fatboyProcess):
                 #Attempt to "blank out" any troughs due to sky subtraction
                 #Median filter then find continuum at sigma > 3, min width 5px
                 if (currFDU.dispersion == fdu.DISPERSION_HORIZONTAL):
-                    oned = -1*mediansmooth1d(sum(currData, 1), 5)
+                    oned = -1*mediansmooth1d(np.sum(currData, 1), 5)
                 elif (currFDU.dispersion == fdu.DISPERSION_VERTICAL):
-                    oned = -1*mediansmooth1d(sum(currData, 0), 5)
-                #continuaList is an n x 2 array of [[ylo1, yhi1], [ylo2, yhi2], ...]
+                    oned = -1*mediansmooth1d(np.sum(currData, 0), 5)
+                #continuaList is an n x 2 np.array of [[ylo1, yhi1], [ylo2, yhi2], ...]
                 troughList = extractSpectra(oned, sigma=thresh, width=5, nspec=maxSpectra)
                 if (troughList is not None):
                     for j in range(len(troughList)):
@@ -194,6 +210,18 @@ class rectifyProcess(fatboyProcess):
                 #xcoords and ycoords contain lists of fit (x,y) points
                 xcoords = []
                 ycoords = []
+                #Per-datapoint diagnostic log: (x, rejection code), same convention as
+                #traceMOSContinuaRectification's stats_<fduid>.txt (code 1/10 unused here --
+                #this function has no hard "init failed, abandon continuum" break at j==0,
+                #and no segments).  0=kept, 2=below significance threshold, 4=peak too far
+                #from current Y, 5=gaussian fit raised an exception, 6=leastsq exceeded max
+                #function calls, 7=negative total flux, 8=negative FWHM, 9=FWHM too different
+                #from first point's FWHM AND a moment-centroid rescue (see centroidMoment) also
+                #failed or wasn't close enough to currY, 11=kept at the mid/end discontinuity
+                #point, 12=rejected: within 4*step of last kept point but too far in Y,
+                #13=rejected: too far from the trend line predicted from recent points,
+                #14=kept via the moment-centroid rescue instead of the Gaussian fit's position
+                ptlog = []
                 #peak values of fits are kept and used as rejection criteria later
                 peaks = []
                 #Up to last 10 (x,y) pairs are kept and used in various rejection criteria
@@ -235,42 +263,48 @@ class rectifyProcess(fatboyProcess):
                         yhi = int(currY + 2*yboxsize)
                         #Sum 5 pixel box and fit 1-d Gaussian
                         if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                            y = sum(currData[:, xs[j]-2:xs[j]+3], 1, dtype=float64)
+                            y = np.sum(currData[:, xs[j]-2:xs[j]+3], 1, dtype=np.float64)
                         elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                            y = sum(currData[xs[j]-2:xs[j]+3, :], 0, dtype=float64)
+                            y = np.sum(currData[xs[j]-2:xs[j]+3, :], 0, dtype=np.float64)
                     #Make sure it doesn't move off chip
                     if (ylo < 0):
                         ylo = 0
                     if (yhi >= ysize):
                         yhi = ysize-1
                     #Initial guesses for Gaussian fit
-                    p = zeros(4, dtype=float64)
-                    p[0] = max(y[ylo:yhi])
-                    p[1] = (where(y[ylo:yhi] == p[0]))[0][0]+ylo
+                    p = np.zeros(4, dtype=np.float64)
+                    p[0] = np.max(y[ylo:yhi])
+                    p[1] = (np.where(y[ylo:yhi] == p[0]))[0][0]+ylo
                     p[2] = gaussWidth
                     p[3] = gpu_arraymedian(y.copy())
                     #Range of pixels above and below continuum used for calculating std dev of background
                     stdrng = list(range(ylo,ylo+yboxsize+1))+list(range(yhi-yboxsize-1,yhi))
                     if (p[0]-p[3] < 7*y[stdrng].std() and j != 0):
                         #Set minimum threshold at 7 sigma significance to be continnum
+                        ptlog.append((xs[j], 2))
                         continue
                     if (abs(p[1]-currY) > yboxsize and j != 0):
                         #Highest value is > yboxsize pixels from the previously fit peak.  Throw out this point
+                        ptlog.append((xs[j], 4))
                         continue
                     try:
                         lsq = leastsq(gaussResiduals, p, args=(yind[ylo:yhi], y[ylo:yhi]))
                     except Exception as ex:
+                        ptlog.append((xs[j], 5))
                         continue
 
                     #Error checking results of leastsq call
                     if (lsq[1] == 5):
                         #exceeded max number of calls = ignore
+                        ptlog.append((xs[j], 6))
                         continue
                     if (lsq[0][0]+lsq[0][3] < 0):
                         #flux less than zero = ignore
+                        ptlog.append((xs[j], 7))
                         continue
                     if (lsq[0][2] < 0 and j != 0):
                         #negative fwhm = ignore unless first datapoint
+                        ptlog.append((xs[j], 8))
                         continue
                     if (j == 0):
                         #First datapoint -- update currX, currY, append to all lists
@@ -281,14 +315,32 @@ class rectifyProcess(fatboyProcess):
                         ycoords.append(lsq[0][1])
                         lastXs.append(xs[j])
                         lastYs.append(lsq[0][1])
+                        ptlog.append((xs[j], 0))
                         #update gaussWidth to be actual fit FWHM
                         if (lsq[0][2] < gaussWidth):
                             #1.5 pixel minimum default
                             gaussWidth = max(abs(lsq[0][2]), min_gauss_width)
                     else:
-                        #FWHM is over a factor of 2 different than first fit.  Throw this point out
+                        #FWHM is over a factor of 2 different than first fit.
+                        fitY = lsq[0][1]
+                        rescued = False
                         if (lsq[0][2] > 2*gaussWidth or lsq[0][2] < 0.5*gaussWidth):
-                            continue
+                            #Try rescuing the point's position via a flux-weighted moment on the
+                            #same (already known significant, see the 7-sigma test above) box
+                            #instead of discarding it outright -- see centroidMoment,
+                            #traceMOSContinuaRectification's identical fix, and the rectify audit
+                            #notes for why (an 11-pixel free-width Gaussian fit is poorly
+                            #constrained at low S/N).  y here is already linear (unlike the MOS
+                            #tracer, this function never squares it), so it can be used directly.
+                            #Only accept the moment within yboxsize of currY, same tolerance the
+                            #peak-position check elsewhere in this loop uses; still has to pass
+                            #the sanity check below like any other point.
+                            momentY = self.centroidMoment(y[ylo:yhi], yind[ylo:yhi])
+                            if (momentY is None or abs(momentY-currY) > yboxsize):
+                                ptlog.append((xs[j], 9))
+                                continue
+                            fitY = momentY
+                            rescued = True
                         #Sanity check
                         #Calculate predicted "ref" value of Y based on slope of previous
                         #fit datapoints
@@ -300,9 +352,9 @@ class rectifyProcess(fatboyProcess):
                         #Compare current y fit value to weighted avg instead of just
                         #previous value.
                         for i in range(len(lastYs)):
-                            wavg += lastYs[i]/sqrt(abs(lastXs[i]-xs[j]))
-                            wavgx += lastXs[i]/sqrt(abs(lastXs[i]-xs[j]))
-                            wavgDivisor += 1./sqrt(abs(lastXs[i]-xs[j]))
+                            wavg += lastYs[i]/math.sqrt(abs(lastXs[i]-xs[j]))
+                            wavgx += lastXs[i]/math.sqrt(abs(lastXs[i]-xs[j]))
+                            wavgDivisor += 1./math.sqrt(abs(lastXs[i]-xs[j]))
                         if (wavgDivisor != 0):
                             wavg = wavg/wavgDivisor
                             wavgx = wavgx/wavgDivisor
@@ -312,17 +364,17 @@ class rectifyProcess(fatboyProcess):
                             wavgx = currX
                         #More than 50 pixels in deltaX between weight average of last 10
                         #datapoints and current X
-                        #And not the discontinuity in middle of xs where we jump from end back to center
+                        #And not the discontinuity in middle of xs np.where we jump from end back to center
                         #because abs(xs[j]-xs[j-1]) == step
                         if (abs(xs[j]-xs[j-1]) == step and abs(wavgx-xs[j]) > 50):
                             if (len(lastYs) > 1):
                                 #Fit slope to lastYs
-                                lin = leastsq(linResiduals, [0.,0.], args=(array(lastXs),array(lastYs)))
+                                lin = leastsq(linResiduals, [0.,0.], args=(np.array(lastXs),np.array(lastYs)))
                                 slope = lin[0][1]
                             else:
                                 #Only 1 datapoint, use +/- maxSlope as slope
                                 slope = -1*abs(maxSlope)
-                                if ((lsq[0][1]-wavg)/(xs[j]-wavgx) > 0):
+                                if ((fitY-wavg)/(xs[j]-wavgx) > 0):
                                     slope = abs(maxSlope)
                             #Calculate guess for refX and max acceptable error
                             #err = 1+maxSlope*deltaY, with a max value of 3.
@@ -331,46 +383,56 @@ class rectifyProcess(fatboyProcess):
                         else:
                             if (len(lastYs) > 3):
                                 #Fit slope to lastYs
-                                lin = leastsq(linResiduals, [0.,0.], args=(array(lastXs),array(lastYs)))
+                                lin = leastsq(linResiduals, [0.,0.], args=(np.array(lastXs),np.array(lastYs)))
                                 slope = lin[0][1]
                             else:
                                 #Less than 4 datapoints, use +/- maxSlope as slope
                                 slope = -1*abs(maxSlope)
-                                if ((lsq[0][1]-wavg)/(xs[j]-wavgx) > 0):
+                                if ((fitY-wavg)/(xs[j]-wavgx) > 0):
                                     slope = abs(maxSlope)
                             #Calculate guess for refX and max acceptable error
                             #0.5 <= maxerr <= 2 in this case.  Use slope*50 if it falls in that range
                             refY = wavg+slope*(xs[j]-wavgx)
                             maxerr = max(min(abs(slope*50),2),0.5)
                         #Discontinuity point in xs. Keep if within +/-1.
-                        if (xs[j] == xinit-step and abs(lsq[0][1]-currY) < 1):
+                        if (xs[j] == xinit-step and abs(fitY-currY) < 1):
                             #update currX, currY, append to all lists
-                            currY = lsq[0][1]
+                            currY = fitY
                             currX = xs[j]
                             peaks.append(lsq[0][0])
                             xcoords.append(xs[j])
-                            ycoords.append(lsq[0][1])
+                            ycoords.append(fitY)
                             lastXs.append(xs[j])
-                            lastYs.append(lsq[0][1])
-                        elif (abs(lsq[0][1] - refY) < maxerr):
+                            lastYs.append(fitY)
+                            ptlog.append((xs[j], 11))
+                        elif (abs(fitY - refY) < maxerr):
                             #Regular datapoint.  Apply sanity check rejection criteria here
                             #Discard if farther than maxerr away from refY
-                            if (abs(xs[j]-currX) < 4*step and maxerr > 1 and abs(lsq[0][1]-currY) > maxerr):
+                            if (abs(xs[j]-currX) < 4*step and maxerr > 1 and abs(fitY-currY) > maxerr):
                                 #Also discard if < 20 pixels in X from last fit datapoint, and deltaY > 1
+                                ptlog.append((xs[j], 12))
                                 continue
                             #update currX, currY, append to all lists
-                            currY = lsq[0][1]
+                            currY = fitY
                             currX = xs[j]
                             peaks.append(lsq[0][0])
                             xcoords.append(xs[j])
-                            ycoords.append(lsq[0][1])
+                            ycoords.append(fitY)
                             lastXs.append(xs[j])
-                            lastYs.append(lsq[0][1])
+                            lastYs.append(fitY)
+                            ptlog.append((xs[j], 14 if rescued else 0))
                             #keep lastXs and lastYs at 10 elements or less
                             if (len(lastYs) > 10):
                                 lastXs.pop(0)
                                 lastYs.pop(0)
-                    #print xs[j], p[1], lsq[0][1], lsq[0][0], lsq[0][2]
+                        else:
+                            #More than maxerr away from refY.  Unlike traceMOSContinuaRectification's
+                            #sibling loop, this point is not added to lastXs/lastYs -- only accepted
+                            #points inform the trend line here.  Logged for the audit, not yet changed.
+                            ptlog.append((xs[j], 13))
+                    #print xs[j], p[1], fitY, lsq[0][0], lsq[0][2]
+                for (ptx, ptcode) in ptlog:
+                    statsf.write(currFDU.getFullId()+"\t0\t"+str(ycen)+"\t"+str(ptx)+"\t"+str(ptcode)+"\n")
                 print("rectifyProcess::calcLongslitContinuaRectification> Continuum centered at "+str(ycen)+" in "+currFDU.getFullId()+": found "+str(len(ycoords))+" datapoints.")
                 self._log.writeLog(__name__, "Continuum centered at "+str(ycen)+" in "+currFDU.getFullId()+": found "+str(len(ycoords))+" datapoints.")
                 #Check coverage fraction
@@ -383,33 +445,30 @@ class rectifyProcess(fatboyProcess):
                 #Phase 2 of rejection criteria after continua have been traced
                 #Find outliers > 2.5 sigma in peak values and remove them
                 #First store first value as yout
-                peaks = array(peaks)
+                peaks = np.array(peaks)
                 peakmed = arraymedian(peaks)
                 peaksd = peaks.std()
                 b = (peaks > peakmed-2.5*peaksd)*(peaks < peakmed+2.5*peaksd)
-                xcoords = array(xcoords)[b]
-                ycoords = array(ycoords)[b]
+                xcoords = np.array(xcoords)[b]
+                ycoords = np.array(ycoords)[b]
                 print("\trejecting outliers (phase 2) - kept "+str(len(ycoords))+" datapoints.")
                 self._log.writeLog(__name__, "rejecting outliers (phase 2) - kept "+str(len(ycoords))+" datapoints.", printCaller=False, tabLevel=1)
 
-                #Fit 2nd order order polynomial to datapoints, Y = f(X)
+                #Fit 2nd order order polynomial (or spline, see fit_function) to datapoints, Y = f(X)
                 order = 2
-                p = zeros(order+1, float64)
-                p[0] = ycoords[0]
+                xcen = xsize//2
                 try:
-                    lsq = leastsq(polyResiduals, p, args=(xcoords,ycoords,order))
+                    (currYout, yprime, _coeffs) = self.fitTraceCurve(xcoords, ycoords, order, fit_function, xcen, spline_smoothing)
                 except Exception as ex:
                     print("rectifyProcess::calcLongslitContinuaRectification> Could not fit continuum: "+str(ex))
                     self._log.writeLog(__name__, "Could not fit continuum: "+str(ex))
                     continue
 
                 #Compute output offsets and residuals from actual datapoints
-                yprime = polyFunction(lsq[0], xcoords, order)
                 yresid = yprime-ycoords
-                xcen = xsize//2
-                currYout = polyFunction(lsq[0], xcen, order) #yout at xcenter
+                currYout = float(currYout) #yout at xcenter
                 #Remove outliers and refit
-                b = abs(yresid) < yresid.mean()+2.5*yresid.std()
+                b = np.abs(yresid) < yresid.mean()+2.5*yresid.std()
                 xcoords = xcoords[b]
                 ycoords = ycoords[b]
                 print("\trejecting outliers (phase 3). Sigma = "+str(yresid.std())[:5]+". Using "+str(len(ycoords))+" datapoints to fit continuum.")
@@ -433,7 +492,7 @@ class rectifyProcess(fatboyProcess):
                             xval = int(xcoords[i]+.5)
                             for yi in range(yval-1,yval+2):
                                 for xi in range(xval-1,xval+2):
-                                    dist = sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
+                                    dist = np.sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
                                     qaData[yi,xi] = qavalue/((1+dist)**2)
                     elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
                         for i in range(len(xcoords)):
@@ -441,7 +500,7 @@ class rectifyProcess(fatboyProcess):
                             xval = int(xcoords[i]+.5)
                             for yi in range(yval-1,yval+2):
                                 for xi in range(xval-1,xval+2):
-                                    dist = sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
+                                    dist = np.sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
                                     qaData[xi,yi] = qavalue/((1+dist)**2)
                 print("\tY Center: "+formatNum(currYout)+"\t Xref: "+str(xs[0])+"\t Cov. Frac: "+formatNum(covfrac))
                 self._log.writeLog(__name__, "Y Center: "+formatNum(currYout)+"\t Xref: "+str(xs[0])+"\t Cov. Frac: "+formatNum(covfrac), printCaller=False, tabLevel=1)
@@ -464,21 +523,22 @@ class rectifyProcess(fatboyProcess):
 
         print("rectifyProcess::calcLongslitContinuaRectification> Successfully traced out "+str(ncont)+ " continua.  Fitting transformation...")
         self._log.writeLog(__name__, "Successfully traced out "+str(ncont)+ " continua.  Fitting transformation...")
+        statsf.close()
         #Convert to arrays
-        xin = array(xin, dtype=float32)
-        yin = array(yin, dtype=float32)
+        xin = np.array(xin, dtype=np.float32)
+        yin = np.array(yin, dtype=np.float32)
         if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
             #Need to swap xin, yin here because surfaceResiduals and surfaceFunction expect out = f(xin, yin) not f(yin, xin).
             tmp = xin
             xin = yin
             yin = tmp
-        yout = array(yout)
+        yout = np.array(yout)
         #Fit entire continuum transformation
         #Calculate number of terms based on order
         terms = 0
         for j in range(fit_order+2):
             terms+=j
-        p = zeros(terms)
+        p = np.zeros(terms)
         #Initial guess is f(x_in, y_in) = y_in
         p[2] = 1
         #Want to define center to be (0,0) before fitting
@@ -493,14 +553,26 @@ class rectifyProcess(fatboyProcess):
             yout -= ycen
             xin -= ycen
             yin -= xcen
+        #A modest grid of points spanning the full chip in this same shifted coordinate system,
+        #used only by checkFitSanity below to catch a runaway high-order fit -- Runge's
+        #phenomenon extrapolation blows up worst near the domain edges/corners, which a fit to
+        #only the traced datapoints (usually well short of covering the whole chip) can't see.
+        #Same guard calculateMOSContinuaTrans's whole_chip mode already has; this function never
+        #had it.  See the rectify audit notes.
+        if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
+            (xspan, xoff, yspan, yoff) = (xsize, xcen, ysize, ycen)
+        else:
+            (xspan, xoff, yspan, yoff) = (ysize, ycen, xsize, xcen)
+        (sanityXg, sanityYg) = np.meshgrid(np.linspace(0, xspan-1, 5)-xoff, np.linspace(0, yspan-1, 5)-yoff)
+
         try:
             lsq = leastsq(surfaceResiduals, p, args=(xin, yin, yout, fit_order))
         except Exception as ex:
             print("rectifyProcess::calcLongslitContinuaRectification> ERROR performing least squares fit: "+str(ex)+"! Continua will NOT be rectified!")
             self._log.writeLog(__name__, "ERROR performing least squares fit: "+str(ex)+"! Continua will NOT be rectified!", type=fatboyLog.ERROR)
-            ycoeffs = array([0, 0, 1])
+            ycoeffs = np.array([0, 0, 1])
             if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                ycoeffs = array([0, 1, 0])
+                ycoeffs = np.array([0, 1, 0])
             return ycoeffs
 
         #Compute output offsets and residuals from actual datapoints
@@ -520,10 +592,10 @@ class rectifyProcess(fatboyProcess):
         sigThresh = 2
         niter = 0
         norig = len(yout)
-        bad = where(abs(yresid-residmean)/residstddev > sigThresh)
+        bad = np.where(np.abs(yresid-residmean)/residstddev > sigThresh)
         while (len(bad[0]) > 0):
             niter += 1
-            good = (abs(yresid-residmean)/residstddev <= sigThresh)
+            good = (np.abs(yresid-residmean)/residstddev <= sigThresh)
             xin = xin[good]
             yin = yin[good]
             yout = yout[good]
@@ -534,9 +606,9 @@ class rectifyProcess(fatboyProcess):
             except Exception as ex:
                 print("rectifyProcess::calcLongslitContinuaRectification> ERROR performing least squares fit: "+str(ex)+"! Continua will NOT be rectified!")
                 self._log.writeLog(__name__, "ERROR performing least squares fit: "+str(ex)+"! Continua will NOT be rectified!", type=fatboyLog.ERROR)
-                ycoeffs = array([0, 0, 1])
+                ycoeffs = np.array([0, 0, 1])
                 if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                    ycoeffs = array([0, 1, 0])
+                    ycoeffs = np.array([0, 1, 0])
                 return ycoeffs
 
             #Compute output offsets and residuals from actual datapoints
@@ -547,11 +619,27 @@ class rectifyProcess(fatboyProcess):
             if (niter > 2):
                 #Gradually increase sigma threshold
                 sigThresh += 0.2
-            bad = where(abs(yresid-residmean)/residstddev > sigThresh)
+            bad = np.where(np.abs(yresid-residmean)/residstddev > sigThresh)
         print("\tAfter "+str(niter)+" passes, kept "+str(len(yout))+" of "+str(norig)+" datapoints.  Fit: "+formatList(lsq[0]))
         print("\tData - fit mean: "+formatNum(residmean)+"\tsigma: "+formatNum(residstddev))
         self._log.writeLog(__name__, "After "+str(niter)+" passes, kept "+str(len(yout))+" of "+str(norig)+" datapoints.  Fit: "+formatList(lsq[0]), printCaller=False, tabLevel=1)
         self._log.writeLog(__name__, "Data - fit mean: "+formatNum(residmean)+"\tsigma: "+formatNum(residstddev), printCaller=False, tabLevel=1)
+
+        def evalTrans(cf, ordr):
+            return surfaceFunction(cf, sanityXg, sanityYg, ordr)
+        (fitCoeffs, usedOrder, fitOk) = self.checkFitSanity(lsq[0], fit_order, xin, yin, yout, evalTrans, maxTransformFactor*ysize, "longslit continuum trace")
+        if (not fitOk):
+            #Single global fit for the whole frame, same treatment as whole_chip mode's
+            #identical guard -- no single bad region to fall back around.
+            print("rectifyProcess::calcLongslitContinuaRectification> ERROR: Could not find a usable continuum fit! Continua will NOT be rectified!")
+            self._log.writeLog(__name__, "Could not find a usable continuum fit!  Continua will NOT be rectified!", type=fatboyLog.ERROR)
+            ycoeffs = np.array([0, 0, 1])
+            if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
+                ycoeffs = np.array([0, 1, 0])
+            return ycoeffs
+        if (usedOrder != fit_order):
+            #checkFitSanity downgraded to a linear refit -- recompute for QA consistency
+            yprime = surfaceFunction(fitCoeffs, xin, yin, usedOrder)
 
         #Write out more qa data
         qafile = outdir+"/rectified/qa_"+fdu._id+"-continua.dat"
@@ -560,7 +648,7 @@ class rectifyProcess(fatboyProcess):
             f.write(str(xin[i])+'\t'+str(yin[i])+'\t'+str(yout[i])+'\t'+str(yprime[i])+'\n')
         f.close()
 
-        ycoeffs = lsq[0]
+        ycoeffs = fitCoeffs
         return ycoeffs
     #end calcLongslitContinuaRectification
 
@@ -568,16 +656,16 @@ class rectifyProcess(fatboyProcess):
         if (skyFDU is None):
             print("rectifyProcess::calcLongslitSkylineRectification> Warning: Could not find clean sky frame associated with "+fdu.getFullId()+"!  Skylines will NOT be rectified!")
             self._log.writeLog(__name__, "Could not find clean sky frame associated with "+fdu.getFullId()+"!  Skylines will NOT be rectified!", type=fatboyLog.WARNING)
-            xcoeffs = array([0, 1, 0])
+            xcoeffs = np.array([0, 1, 0])
             if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                xcoeffs = array([0, 0, 1])
+                xcoeffs = np.array([0, 0, 1])
             return xcoeffs
 
-        if (self.getOption("write_calib_output", fdu.getTag()).lower() == "yes"):
-            #make directory if necessary
-            outdir = str(self._fdb.getParam("outputdir", fdu.getTag()))
-            if (not os.access(outdir+"/rectified", os.F_OK)):
-                os.mkdir(outdir+"/rectified",0o755)
+        #outdir is needed unconditionally now (the stats file below always writes here), not
+        #just when write_calib_output=yes as before -- see the rectify audit notes.
+        outdir = str(self._fdb.getParam("outputdir", fdu.getTag()))
+        if (not os.access(outdir+"/rectified", os.F_OK)):
+            os.mkdir(outdir+"/rectified",0o755)
 
         #Read options
         fit_order = int(self.getOption("sky_fit_order", fdu.getTag()))
@@ -585,6 +673,7 @@ class rectifyProcess(fatboyProcess):
         minCovFrac = float(self.getOption("min_coverage_fraction", fdu.getTag()))
         skybox = float(self.getOption("sky_boxsize", fdu.getTag()))
         min_gauss_width = float(self.getOption("min_continuum_fwhm", fdu.getTag()))
+        maxTransformFactor = float(self.getOption("rectify_max_transform_factor", fdu.getTag()))
         yinit = self.getOption("skyline_trace_yinit", fdu.getTag())
         find_ylo = self.getOption("skyline_find_ylo", fdu.getTag())
         find_yhi = self.getOption("skyline_find_yhi", fdu.getTag())
@@ -620,13 +709,13 @@ class rectifyProcess(fatboyProcess):
         print("rectifyProcess::calcLongslitSkylineRectification> Searching for sky/arclamp to trace out, using "+skyFDU.getFullId()+"...")
         self._log.writeLog(__name__, "Searching for sky/arclamp to trace out, using "+skyFDU.getFullId()+"...")
 
-        skyData = skyFDU.getData().copy()
+        skyData = skyFDU.getData(force_cpu=True).copy()
         xcenters = []
         #Take 1-d sum and median filter
         if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-            oned = sum(skyData[find_ylo:find_yhi,:], 0)
+            oned = np.sum(skyData[find_ylo:find_yhi,:], 0)
         elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-            oned = sum(skyData[:,find_ylo:find_yhi], 1)
+            oned = np.sum(skyData[:,find_ylo:find_yhi], 1)
 
         if (self._fdb.getGPUMode()):
             oned = gpumedianfilter(oned)
@@ -639,7 +728,7 @@ class rectifyProcess(fatboyProcess):
         else:
             z = smooth1dCPU(oned, 5, 1)
         medVal = arraymedian(z, nonzero=True)
-        sig = z[where(z != 0)].std()
+        sig = z[np.where(z != 0)].std()
 
         if (usePlot and (debug or writePlots)):
             plt.plot(z)
@@ -649,12 +738,12 @@ class rectifyProcess(fatboyProcess):
         z[-15:] = 0.
 
         #First pass at globally finding sky lines
-        while (max(z) > medVal+thresh*sig):
-            if (max(z) <= 0):
+        while (np.max(z) > medVal+thresh*sig):
+            if (np.max(z) <= 0):
                 #All points have been zeroed out
                 break
             #Find brightest point
-            b = (where(z == max(z)))[0][0]
+            b = (np.where(z == np.max(z)))[0][0]
             #Check that it matches min threshold
             if (z[b] > medVal+thresh*sig):
                 valid = True
@@ -673,7 +762,7 @@ class rectifyProcess(fatboyProcess):
                 z[b-15:b+15] = 0
                 #Update median and std dev
                 medVal = arraymedian(z, nonzero=True)
-                sig = z[where(z != 0)].std()
+                sig = z[np.where(z != 0)].std()
         #Split into 4 sections for two pass detection
         if (useTwoPasses):
             print("rectifyProcess::calcLongslitSkylineRectification> Pass 2: Searching for additional sky/arclamp lines...")
@@ -683,25 +772,25 @@ class rectifyProcess(fatboyProcess):
                 xs.append(k)
             #Loop over each section
             for k in range(len(xs)-1):
-                #Create new array with "z" value for just this section and zero out edges
+                #Create new np.array with "z" value for just this section and zero out edges
                 zlocal = z[xs[k]:xs[k+1]]
                 zlocal[0:15] = 0.
                 zlocal[-15:] = 0.
                 medVal = arraymedian(zlocal, nonzero=True)
                 #Calculate sigma if there are nonzero points left in this section
-                if (len(where(zlocal != 0)[0]) != 0):
-                    sig = zlocal[where(zlocal != 0)].std()
+                if (len(np.where(zlocal != 0)[0]) != 0):
+                    sig = zlocal[np.where(zlocal != 0)].std()
                 else:
                     #set sigma to 10000 - just a way to fail condition of while loop
                     sig=10000.
                 #Always try to get at least one line if there is any nonzero data
                 firstPass = True
-                while (max(zlocal) > medVal+thresh*sig or firstPass):
-                    if (max(zlocal) <= 0):
+                while (np.max(zlocal) > medVal+thresh*sig or firstPass):
+                    if (np.max(zlocal) <= 0):
                         #All points have been zeroed out
                         break
                     #Find brightest point
-                    b = (where(zlocal == max(zlocal)))[0][0]
+                    b = (np.where(zlocal == np.max(zlocal)))[0][0]
                     #If first pass, lower threshold to just 1.5 sigma so that at least one point
                     #can be used to anchor fit in this section
                     if (firstPass and zlocal[b] < medVal+1.5*sig):
@@ -716,7 +805,7 @@ class rectifyProcess(fatboyProcess):
                         for l in range(b-5,b+6):
                             if (zlocal[l] == 0):
                                 valid = False
-                        #print b+xs[k], len(where(zlocal != 0)[0]), (zlocal[b]-med)/sig
+                        #print b+xs[k], len(np.where(zlocal != 0)[0]), (zlocal[b]-med)/sig
                         firstPass = False
                         #This line is valid -- it is at least 6 pixels away from another line
                         if valid:
@@ -726,22 +815,33 @@ class rectifyProcess(fatboyProcess):
                             self._log.writeLog(__name__, "Found skyline: Center = "+str(b+xs[k])+"; sigma = "+str((zlocal[b]-medVal)/sig), printCaller=False, tabLevel=1)
                         #Zero out +/-15 pixels from this line
                         zlocal[b-15:b+15] = 0
-                        if (len(where(zlocal != 0)[0]) == 0):
+                        if (len(np.where(zlocal != 0)[0]) == 0):
                             break
                         #update median and sd
                         medVal = arraymedian(zlocal, nonzero=True)
-                        sig = zlocal[where(zlocal != 0)].std()
+                        sig = zlocal[np.where(zlocal != 0)].std()
 
-        #Use brightest skyline to trace out range in y where skylines are visible
+        #Use brightest skyline to trace out range in y np.where skylines are visible
         #(Usually they cut off before the top/bottom of the chip)
+        if (len(xcenters) == 0):
+            #No skylines detected above threshold at all -- bcen = int(xcenters[0]) just below
+            #would otherwise raise an unguarded IndexError.  Same fix as
+            #traceMOSSkylineRectification's sibling guard added during the rectify audit; not
+            #yet observed on real data here either.
+            print("rectifyProcess::calcLongslitSkylineRectification> Warning: No skylines detected above threshold!  Skylines will NOT be rectified!")
+            self._log.writeLog(__name__, "No skylines detected above threshold!  Skylines will NOT be rectified!", type=fatboyLog.WARNING)
+            xcoeffs = np.array([0, 1, 0])
+            if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
+                xcoeffs = np.array([0, 0, 1])
+            return xcoeffs
         nlines = len(xcenters)
-        skyData = skyFDU.getData()
+        skyData = skyFDU.getData(force_cpu=True)
         bcen = int(xcenters[0])
         #Sum 1-d cut at 5 pixels centered around skyline
         if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-            bline = sum(skyData[:,bcen-2:bcen+3],1, dtype=float64)
+            bline = np.sum(skyData[:,bcen-2:bcen+3],1, dtype=np.float64)
         elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-            bline = sum(skyData[bcen-2:bcen+3,:],0, dtype=float64)
+            bline = np.sum(skyData[bcen-2:bcen+3,:],0, dtype=np.float64)
         #Calculate median and std dev
         blmed = arraymedian(bline)
         blsig = bline.std()
@@ -755,7 +855,7 @@ class rectifyProcess(fatboyProcess):
         currY = ysize//2
         while (not isylo and currY > 5):
             #If 5 consecutive points in 1-d cut are below -2 sigma, we've found lower cutoff
-            if (alltrue(bline[currY-4:currY+1] < blmed-2*blsig)):
+            if (np.all(bline[currY-4:currY+1] < blmed-2*blsig)):
                 ylo = currY
                 isylo = True
             currY-=1
@@ -764,7 +864,7 @@ class rectifyProcess(fatboyProcess):
         currY = ysize//2
         while (not isyhi and currY < ysize-5):
             #If 5 consecutive points in 1-d cut are below -2 sigma, we've found upper cutoff
-            if (alltrue(bline[currY:currY+5] < blmed-2*blsig)):
+            if (np.all(bline[currY:currY+5] < blmed-2*blsig)):
                 yhi = currY
                 isyhi = True
             currY+=1
@@ -787,13 +887,31 @@ class rectifyProcess(fatboyProcess):
         yinit = int(yinit)
         step = 10
         ys = list(range(yinit, ylo-step, -1*step))+list(range(yinit+step, yhi, step))
-        #Index array used for fitting
-        xind = arange(xsize, dtype=float64)
+        #Index np.array used for fitting
+        xind = np.arange(xsize, dtype=np.float64)
+
+        #Per-datapoint diagnostic stats file, same convention as
+        #traceMOSSkylineRectification's stats_<fduid>-skylines.txt (this function had none
+        #before -- see the rectify audit notes).  slitidx column is always 0 here -- longslit
+        #has no slitmask.  Codes: 0=kept, 4=peak too far from current X, 5=gaussian fit raised
+        #an exception, 6=leastsq exceeded max function calls, 7=negative total flux,
+        #8=negative FWHM, 9=FWHM too different from first point's FWHM AND a moment-centroid
+        #rescue (see centroidMoment) also failed or wasn't close enough to currX, 11=kept at
+        #the mid/end discontinuity point, 12=rejected: within 4*step of last kept point but
+        #too far in X, 13=rejected: too far from the trend line predicted from recent points
+        #(not added to lastXs/lastYs here, same pre-existing asymmetry as
+        #calcLongslitContinuaRectification -- see its own notes), 14=kept via the
+        #moment-centroid rescue instead of the Gaussian fit's position, 17=box too small (edge
+        #of chip)
+        statsfile = outdir+"/rectified/stats_"+fdu._id+"-skylines.txt"
+        statsf = open(statsfile, 'w')
+        statsf.write("#fduid\tslitidx\txcen\ty\tcode\n")
 
         #Setup output lists
         xin = []
         yin = []
         xout = []
+        nlines_candidates = nlines
         nlines = 0
 
         #Median filter whole image to bring out skylines first
@@ -808,7 +926,7 @@ class rectifyProcess(fatboyProcess):
             elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
                 skyData = medianfilter2dCPU(skyData, axis="Y")
         #qa data
-        qaData = skyFDU.getData().copy()
+        qaData = skyFDU.getData(force_cpu=True).copy()
 
         #Loop over list of skylines
         for xcen in xcenters:
@@ -819,6 +937,10 @@ class rectifyProcess(fatboyProcess):
             #xcoords and ycoords contain lists of fit (x,y) points
             xcoords = []
             ycoords = []
+            #Per-datapoint diagnostic log: (y, rejection code), written to
+            #stats_<fduid>-skylines.txt at the end of this line's trace -- see the code list
+            #where statsf is opened above.
+            ptlog = []
             #peak values of fits are kept and used as rejection criteria later
             peaks = []
             #Up to last 10 (x,y) pairs are kept and used in various rejection criteria
@@ -828,7 +950,7 @@ class rectifyProcess(fatboyProcess):
             if (gaussWidth < 2):
                 #Minimum 2 pixels
                 gaussWidth = 2
-            gaussWidth /= sqrt(2)
+            gaussWidth /= np.sqrt(2)
 
             if (usePlot and self.getOption("debug_mode", fdu.getTag()).lower() == "yes"):
                 print("LINE", xcen, yinit)
@@ -848,10 +970,11 @@ class rectifyProcess(fatboyProcess):
                 #Sum 11 pixel box and fit 1-d Gaussian
                 #Use 11 instead of 5 to wash out noise more and obtain better fit
                 if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                    x = sum(skyData[ys[j]-5:ys[j]+6,xlo:xhi], 0, dtype=float64)
+                    x = np.sum(skyData[ys[j]-5:ys[j]+6,xlo:xhi], 0, dtype=np.float64)
                 elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                    x = sum(skyData[xlo:xhi,ys[j]-5:ys[j]+6], 1, dtype=float64)
+                    x = np.sum(skyData[xlo:xhi,ys[j]-5:ys[j]+6], 1, dtype=np.float64)
                 if (len(x) < skybox):
+                    ptlog.append((ys[j], 17))
                     continue
                 #Make sure it doesn't move off chip
                 if (xlo < 0):
@@ -861,33 +984,38 @@ class rectifyProcess(fatboyProcess):
                 x[x<0] = 0
 
                 #Initial guesses for Gaussian fit
-                p = zeros(4, dtype=float64)
-                p[0] = max(x)
-                p[1] = (where(x == p[0]))[0][0]+xlo
+                p = np.zeros(4, dtype=np.float64)
+                p[0] = np.max(x)
+                p[1] = (np.where(x == p[0]))[0][0]+xlo
                 p[2] = gaussWidth
                 p[3] = gpu_arraymedian(x.copy())
                 if (abs(p[1]-currX) > skybox):
                     #Highest value is > skybox pixels from the previously fit peak.  Throw out this point
+                    ptlog.append((ys[j], 4))
                     continue
                 try:
                     lsq = leastsq(gaussResiduals, p, args=(xind[xlo:xhi], x))
                 except Exception as ex:
+                    ptlog.append((ys[j], 5))
                     continue
 
                 #print ("\t",xcen, ys[j], xlo, xhi, lsq)
                 #if (j == 0):
-                #    plt.plot(arange(len(x))+xlo, x)
+                #    plt.plot(np.arange(len(x))+xlo, x)
                 #    plt.show()
 
                 #Error checking results of leastsq call
                 if (lsq[1] == 5):
                     #exceeded max number of calls = ignore
+                    ptlog.append((ys[j], 6))
                     continue
                 if (lsq[0][0]+lsq[0][3] < 0 and j != 0):
                     #flux less than zero = ignore unless first datapoint
+                    ptlog.append((ys[j], 7))
                     continue
                 if (lsq[0][2] < 0 and j != 0):
                     #negative fwhm = ignore unless first datapoint
+                    ptlog.append((ys[j], 8))
                     continue
                 if (j == 0):
                     #First datapoint -- update currX, currY, append to all lists
@@ -898,12 +1026,15 @@ class rectifyProcess(fatboyProcess):
                     ycoords.append(ys[j])
                     lastXs.append(lsq[0][1])
                     lastYs.append(ys[j])
+                    ptlog.append((ys[j], 0))
                     #update gaussWidth to be actual fit FWHM
                     if (lsq[0][2] < gaussWidth and lsq[0][2] > 1):
                         #1.5 pixel minimum default
                         gaussWidth = max(abs(lsq[0][2]), min_gauss_width)
                 else:
-                    #FWHM is over a factor of 2 different than first fit.  Throw this point out
+                    #FWHM is over a factor of 2 different than first fit.
+                    fitX = lsq[0][1]
+                    rescued = False
                     if (lsq[0][2] > 2*gaussWidth or lsq[0][2] < 0.5*gaussWidth):
                         if (gaussWidth == skybox/3. and lsq[0][2] < 0.5*gaussWidth and lsq[0][2] > 1):
                             #Special case, gaussWidth did not update on first pass because it was super narrow.
@@ -911,7 +1042,20 @@ class rectifyProcess(fatboyProcess):
                             gaussWidth = max(abs(lsq[0][2]), 1.5)
                         else:
                             #print ("ERR6", gaussWidth, lsq[0][2])
-                            continue
+                            #Try rescuing the point's position via a flux-weighted moment on the
+                            #same box instead of discarding it outright -- see centroidMoment,
+                            #the identical fix in traceMOSContinuaRectification/
+                            #calcLongslitContinuaRectification, and the rectify audit notes.  x
+                            #here is already linear (not squared).  Only accept the moment
+                            #within skybox of currX, same tolerance the peak-position check
+                            #above uses; still has to pass the sanity check below like any
+                            #other point.
+                            momentX = self.centroidMoment(x, xind[xlo:xhi])
+                            if (momentX is None or abs(momentX-currX) > skybox):
+                                ptlog.append((ys[j], 9))
+                                continue
+                            fitX = momentX
+                            rescued = True
                     #Sanity check
                     #Calculate predicted "ref" value of X based on slope of previous
                     #fit datapoints
@@ -923,9 +1067,9 @@ class rectifyProcess(fatboyProcess):
                     #Compare current x fit value to weighted avg instead of just
                     #previous value.
                     for i in range(len(lastXs)):
-                        wavg += lastXs[i]/sqrt(abs(lastYs[i]-ys[j]))
-                        wavgy += lastYs[i]/sqrt(abs(lastYs[i]-ys[j]))
-                        wavgDivisor += 1./sqrt(abs(lastYs[i]-ys[j]))
+                        wavg += lastXs[i]/math.sqrt(abs(lastYs[i]-ys[j]))
+                        wavgy += lastYs[i]/math.sqrt(abs(lastYs[i]-ys[j]))
+                        wavgDivisor += 1./math.sqrt(abs(lastYs[i]-ys[j]))
                     if (wavgDivisor != 0):
                         wavg = wavg/wavgDivisor
                         wavgy = wavgy/wavgDivisor
@@ -935,12 +1079,12 @@ class rectifyProcess(fatboyProcess):
                         wavgy = currY
                     #More than 50 pixels in deltaY between weight average of last 10
                     #datapoints and current Y
-                    #And not the discontinuity in middle of ys where we jump from end back to center
+                    #And not the discontinuity in middle of ys np.where we jump from end back to center
                     #because abs(ys[j]-ys[j-1]) == step
                     if (abs(ys[j]-ys[j-1]) == step and abs(wavgy-ys[j]) > 50):
                         if (len(lastXs) > 1):
                             #Fit slope to lastXs
-                            lin = leastsq(linResiduals, [0.,0.], args=(array(lastYs),array(lastXs)))
+                            lin = leastsq(linResiduals, [0.,0.], args=(np.array(lastYs),np.array(lastXs)))
                             slope = lin[0][1]
                         else:
                             #Only 1 datapoint, use -0.12 as slope
@@ -952,7 +1096,7 @@ class rectifyProcess(fatboyProcess):
                     else:
                         if (len(lastXs) > 3):
                             #Fit slope to lastXs
-                            lin = leastsq(linResiduals, [0.,0.], args=(array(lastYs),array(lastXs)))
+                            lin = leastsq(linResiduals, [0.,0.], args=(np.array(lastYs),np.array(lastXs)))
                             slope = lin[0][1]
                         else:
                             #Less than 4 datapoints, use -0.12 as slope
@@ -962,35 +1106,44 @@ class rectifyProcess(fatboyProcess):
                         refX = wavg+slope*(ys[j]-wavgy)
                         maxerr = max(min(abs(slope*50),2),0.5)
                     #Discontinuity point in ys. Keep if within +/-1.
-                    if (ys[j] == yinit+step and abs(lsq[0][1]-currX) < 1):
+                    if (ys[j] == yinit+step and abs(fitX-currX) < 1):
                         #update currX, currY, append to all lists
-                        currX = lsq[0][1]
+                        currX = fitX
                         currY = ys[j]
                         peaks.append(lsq[0][0])
-                        xcoords.append(lsq[0][1])
+                        xcoords.append(fitX)
                         ycoords.append(ys[j])
-                        lastXs.append(lsq[0][1])
+                        lastXs.append(fitX)
                         lastYs.append(ys[j])
-                    elif (abs(lsq[0][1] - refX) < maxerr):
+                        ptlog.append((ys[j], 11))
+                    elif (abs(fitX - refX) < maxerr):
                         #Regular datapoint.  Apply sanity check rejection criteria here
                         #Discard if farther than maxerr away from refX
-                        if (abs(ys[j]-currY) < 4*step and maxerr > 1 and abs(lsq[0][1]-currX) > maxerr):
+                        if (abs(ys[j]-currY) < 4*step and maxerr > 1 and abs(fitX-currX) > maxerr):
                             #Also discard if < 20 pixels in Y from last fit datapoint, and deltaX > 1
                             #print ("ERR3")
+                            ptlog.append((ys[j], 12))
                             continue
                         #update currX, currY, append to all lists
-                        currX = lsq[0][1]
+                        currX = fitX
                         currY = ys[j]
                         peaks.append(lsq[0][0])
-                        xcoords.append(lsq[0][1])
+                        xcoords.append(fitX)
                         ycoords.append(ys[j])
-                        lastXs.append(lsq[0][1])
+                        lastXs.append(fitX)
                         lastYs.append(ys[j])
+                        ptlog.append((ys[j], 14 if rescued else 0))
                         #keep lastXs and lastYs at 10 elements or less
                         if (len(lastYs) > 10):
                             lastXs.pop(0)
                             lastYs.pop(0)
-                #print ys[j], p[1], lsq[0][1], lsq[0][0], lsq[0][2]
+                    else:
+                        #More than maxerr away from refX.  Not added to lastXs/lastYs here,
+                        #pre-existing behavior, unchanged -- see the stats-file doc comment above.
+                        ptlog.append((ys[j], 13))
+                #print ys[j], p[1], fitX, lsq[0][0], lsq[0][2]
+            for (pty, ptcode) in ptlog:
+                statsf.write(skyFDU.getFullId()+"\t0\t"+str(xcen)+"\t"+str(pty)+"\t"+str(ptcode)+"\n")
             print("rectifyProcess::calcLongslitSkylineRectification> Line centered at "+str(xcen)+" in "+skyFDU.getFullId()+": found "+str(len(xcoords))+" datapoints.")
             self._log.writeLog(__name__, "Line centered at "+str(xcen)+" in "+skyFDU.getFullId()+": found "+str(len(xcoords))+" datapoints.")
             #Check coverage fraction
@@ -1004,18 +1157,18 @@ class rectifyProcess(fatboyProcess):
             #Find outliers > 2.5 sigma in peak values and remove them
             #First store first value as xout
             #currXout = xcoords[0]
-            peaks = array(peaks)
+            peaks = np.array(peaks)
             peakmed = arraymedian(peaks)
             peaksd = peaks.std()
             b = (peaks > peakmed-2.5*peaksd)*(peaks < peakmed+2.5*peaksd)
-            xcoords = array(xcoords)[b]
-            ycoords = array(ycoords)[b]
+            xcoords = np.array(xcoords)[b]
+            ycoords = np.array(ycoords)[b]
             print("\trejecting outliers (phase 2) - kept "+str(len(xcoords))+" datapoints.")
             self._log.writeLog(__name__, "rejecting outliers (phase 2) - kept "+str(len(xcoords))+" datapoints.", printCaller=False, tabLevel=1)
 
             #Fit 2nd order order polynomial to datapoints, X = f(Y)
             order = 2
-            p = zeros(order+1, float64)
+            p = np.zeros(order+1, np.float64)
             p[0] = xcoords[0]
             try:
                 lsq = leastsq(polyResiduals, p, args=(ycoords,xcoords,order))
@@ -1030,7 +1183,7 @@ class rectifyProcess(fatboyProcess):
             ycen = ysize//2
             currXout = polyFunction(lsq[0], ycen, order) #yout at ycenter
             #Remove outliers and refit
-            b = abs(xresid) < xresid.mean()+2.5*xresid.std()
+            b = np.abs(xresid) < xresid.mean()+2.5*xresid.std()
             xcoords = xcoords[b]
             ycoords = ycoords[b]
             print("\trejecting outliers (phase 3). Sigma = "+formatNum(xresid.std())+". Using "+str(len(xcoords))+" datapoints to fit slitlets.")
@@ -1051,7 +1204,7 @@ class rectifyProcess(fatboyProcess):
                         xval = int(xcoords[i]+.5)
                         for yi in range(yval-1,yval+2):
                             for xi in range(xval-1,xval+2):
-                                dist = sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
+                                dist = np.sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
                                 qaData[yi,xi] = qavalue/((1+dist)**2)
                 elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
                     for i in range(len(xcoords)):
@@ -1059,28 +1212,30 @@ class rectifyProcess(fatboyProcess):
                         xval = int(xcoords[i]+.5)
                         for yi in range(yval-1,yval+2):
                             for xi in range(xval-1,xval+2):
-                                dist = sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
+                                dist = np.sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
                                 qaData[xi,yi] = qavalue/((1+dist)**2)
             print("\tX Center: "+formatNum(currXout)+"\t Yref: "+str(ys[0])+"\t Cov. Frac: "+formatNum(covfrac))
             self._log.writeLog(__name__, "X Center: "+formatNum(currXout)+"\t Yref: "+str(ys[0])+"\t Cov. Frac: "+formatNum(covfrac), printCaller=False, tabLevel=1)
 
         print("rectifyProcess::calcLongslitSkylineRectification> Successfully traced out "+str(nlines)+ " skylines.  Fitting transformation...")
         self._log.writeLog(__name__, "Successfully traced out "+str(nlines)+ " skylines.  Fitting transformation...")
+        self.reportLine(fdu, "skyline rectification: "+str(nlines)+" of "+str(nlines_candidates)+" sky lines traced", status=("warn" if nlines < 3 else "ok"))
+        statsf.close()
         #Convert to arrays
-        xin = array(xin, dtype=float32)
-        yin = array(yin, dtype=float32)
+        xin = np.array(xin, dtype=np.float32)
+        yin = np.array(yin, dtype=np.float32)
         if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
             #Need to swap xin, yin here because surfaceResiduals and surfaceFunction expect out = f(xin, yin) not f(yin, xin).
             tmp = xin
             xin = yin
             yin = tmp
-        xout = array(xout)
+        xout = np.array(xout)
         #Fit entire skyline transformation
         #Calculate number of terms based on order
         terms = 0
         for j in range(fit_order+2):
             terms+=j
-        p = zeros(terms)
+        p = np.zeros(terms)
         #Initial guess is f(x_in, y_in) = x_in
         p[1] = 1
         #Want to define center to be (0,0) before fitting
@@ -1095,14 +1250,25 @@ class rectifyProcess(fatboyProcess):
             xout -= xcen
             xin -= ycen
             yin -= xcen
+
+        #A modest grid of points spanning the full chip in this same shifted coordinate
+        #system, used only by checkFitSanity below to catch a runaway high-order fit --
+        #identical guard added to calcLongslitContinuaRectification's own final surface fit;
+        #this function never had it either.  See the rectify audit notes.
+        if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
+            (xspan, xoff, yspan, yoff) = (xsize, xcen, ysize, ycen)
+        else:
+            (xspan, xoff, yspan, yoff) = (ysize, ycen, xsize, xcen)
+        (sanityXg, sanityYg) = np.meshgrid(np.linspace(0, xspan-1, 5)-xoff, np.linspace(0, yspan-1, 5)-yoff)
+
         try:
             lsq = leastsq(surfaceResiduals, p, args=(xin, yin, xout, fit_order))
         except Exception as ex:
             print("rectifyProcess::calcLongslitSkylineRectification> ERROR performing least squares fit: "+str(ex)+"! Skylines will NOT be rectified!")
             self._log.writeLog(__name__, "ERROR performing least squares fit: "+str(ex)+"! Skylines will NOT be rectified!", type=fatboyLog.ERROR)
-            xcoeffs = array([0, 1, 0])
+            xcoeffs = np.array([0, 1, 0])
             if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                xcoeffs = array([0, 0, 1])
+                xcoeffs = np.array([0, 0, 1])
             return xcoeffs
 
         #Compute output offsets and residuals from actual datapoints
@@ -1122,10 +1288,10 @@ class rectifyProcess(fatboyProcess):
         sigThresh = 2
         niter = 0
         norig = len(xout)
-        bad = where(abs(xresid-residmean)/residstddev > sigThresh)
+        bad = np.where(np.abs(xresid-residmean)/residstddev > sigThresh)
         while (len(bad[0]) > 0):
             niter += 1
-            good = (abs(xresid-residmean)/residstddev <= sigThresh)
+            good = (np.abs(xresid-residmean)/residstddev <= sigThresh)
             xin = xin[good]
             yin = yin[good]
             xout = xout[good]
@@ -1136,9 +1302,9 @@ class rectifyProcess(fatboyProcess):
             except Exception as ex:
                 print("rectifyProcess::calcLongslitSkylineRectification> ERROR performing least squares fit: "+str(ex)+"! Skylines will NOT be rectified!")
                 self._log.writeLog(__name__, "ERROR performing least squares fit: "+str(ex)+"! Skylines will NOT be rectified!", type=fatboyLog.ERROR)
-                xcoeffs = array([0, 1, 0])
+                xcoeffs = np.array([0, 1, 0])
                 if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                    xcoeffs = array([0, 0, 1])
+                    xcoeffs = np.array([0, 0, 1])
                 return xcoeffs
 
             #Compute output offsets and residuals from actual datapoints
@@ -1149,11 +1315,27 @@ class rectifyProcess(fatboyProcess):
             if (niter > 2):
                 #Gradually increase sigma threshold
                 sigThresh += 0.2
-            bad = where(abs(xresid-residmean)/residstddev > sigThresh)
+            bad = np.where(np.abs(xresid-residmean)/residstddev > sigThresh)
         print("\tAfter "+str(niter)+" passes, kept "+str(len(xout))+" of "+str(norig)+" datapoints.  Fit: "+formatList(lsq[0]))
         print("\tData - fit mean: "+formatNum(residmean)+"\tsigma: "+formatNum(residstddev))
         self._log.writeLog(__name__, "After "+str(niter)+" passes, kept "+str(len(xout))+" of "+str(norig)+" datapoints.  Fit: "+formatList(lsq[0]), printCaller=False, tabLevel=1)
         self._log.writeLog(__name__, "Data - fit mean: "+formatNum(residmean)+"\tsigma: "+formatNum(residstddev), printCaller=False, tabLevel=1)
+
+        def evalTrans(cf, ordr):
+            return surfaceFunction(cf, sanityXg, sanityYg, ordr)
+        (fitCoeffs, usedOrder, fitOk) = self.checkFitSanity(lsq[0], fit_order, xin, yin, xout, evalTrans, maxTransformFactor*xsize, "longslit skyline trace")
+        if (not fitOk):
+            #Single global fit for the whole frame, same treatment as calcLongslitContinuaRectification's
+            #identical guard -- no single bad region to fall back around.
+            print("rectifyProcess::calcLongslitSkylineRectification> ERROR: Could not find a usable skyline fit! Skylines will NOT be rectified!")
+            self._log.writeLog(__name__, "Could not find a usable skyline fit!  Skylines will NOT be rectified!", type=fatboyLog.ERROR)
+            xcoeffs = np.array([0, 1, 0])
+            if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
+                xcoeffs = np.array([0, 0, 1])
+            return xcoeffs
+        if (usedOrder != fit_order):
+            #checkFitSanity downgraded to a linear refit -- recompute for QA consistency
+            xprime = surfaceFunction(fitCoeffs, xin, yin, usedOrder)
 
         #Create output qa filename
         qafile = outdir+"/rectified/qa_"+skyFDU.getFullId()
@@ -1176,7 +1358,7 @@ class rectifyProcess(fatboyProcess):
             f.write(str(xin[i])+'\t'+str(yin[i])+'\t'+str(xout[i])+'\t'+str(xprime[i])+'\n')
         f.close()
 
-        xcoeffs = lsq[0]
+        xcoeffs = fitCoeffs
         return xcoeffs
     #end calcLongslitSkylineRectification
 
@@ -1231,7 +1413,7 @@ class rectifyProcess(fatboyProcess):
                 fit_order = int(self.getOption("fit_order", fdu.getTag()))
                 sky_fit_order = int(self.getOption("sky_fit_order", fdu.getTag()))
                 f = open(coeff_file, 'w')
-                f.write('poly ' + str(max(fit_order, sky_fit_order)) + "\n")
+                f.write('poly ' + str(max(fit_order,  sky_fit_order)) + "\n")
                 for j in range(len(rect_coeffs[0])):
                     f.write(str(rect_coeffs[0][j])+"\n")
                 f.write("\n") #Blank line
@@ -1242,18 +1424,213 @@ class rectifyProcess(fatboyProcess):
         return rect_coeffs
     #end calcLongslitRectification
 
+    ## Sanity-check a surfaceFunction continuum trace fit against a maximum allowed transform
+    ## value, and retry once with a linear fit if it extrapolates to unreasonable values --
+    ## e.g. a runaway high-order fit that would make drihizzle allocate a hugely oversized
+    ## output image (a 2048x2048 input "rectifying" to something like 9216x12288).
+    ## evalFunc(coeffs, order) must return the actual transform values that will be written
+    ## out, already restricted to whatever pixels/mask this fit applies to.
+    ## Returns (coeffs, order, ok) -- ok is False if even the linear fallback is unusable.
+    ## Flux-weighted centroid (first moment) of a 1-d box, after subtracting its own median as a
+    ## local background estimate.  Used by traceMOSContinuaRectification as a rescue when the
+    ## per-point Gaussian fit's *width* comes back unusable (a free 4-parameter Gaussian fit on
+    ## an 11-pixel box is poorly constrained at low S/N -- it either locks onto a single noise
+    ## spike, giving an implausibly narrow width, or fails to converge on any real peak at all,
+    ## giving an implausibly wide one) but the box's position information is still real -- see
+    ## the rectify audit notes for a direct real-data comparison (moment vs free-width Gaussian)
+    ## motivating this.  yind must be the same coordinate array the box's y-values are indexed by
+    ## (ylo:yhi+1 slice already applied by the caller).  Returns None if the box has no positive
+    ## flux above its own background at all.
+    def centroidMoment(self, ybox, yind):
+        bg = arraymedian(ybox)
+        w = ybox-bg
+        w[w < 0] = 0
+        wsum = w.sum()
+        if (wsum <= 0):
+            return None
+        return (w*yind).sum()/wsum
+    #end centroidMoment
+
+    ## Fit a 1-d curve Y = f(X) to trace datapoints, used for the phase-3 outlier rejection
+    ## in both calcLongslitContinuaRectification and traceMOSContinuaRectification.  Same
+    ## polynomial/spline choice and fallback behavior as findSlitletProcess.fitTraceCurve
+    ## (see the algorithm-audit notes on why this needs re-validating per target function --
+    ## a smoothing spline is numerically identical to the polynomial at the low fit_order
+    ## (2-4) these functions typically use; it only matters if someone raises the order for a
+    ## more sharply curved trace).  Returns (yeval, yatdata, coeffsOrNone).
+    def fitTraceCurve(self, xdata, ydata, order, fit_function, xeval, spline_smoothing=-1):
+        xdata = np.asarray(xdata, dtype=np.float64)
+        ydata = np.asarray(ydata, dtype=np.float64)
+        if (fit_function == "spline"):
+            k = max(1, min(int(order), 5))
+            if (len(xdata) > k):
+                srt = np.argsort(xdata)
+                xu, uidx, counts = np.unique(xdata[srt], return_inverse=True, return_counts=True)
+                if (len(xu) > k):
+                    yu = np.zeros(len(xu), np.float64)
+                    ysort = ydata[srt]
+                    for i in range(len(xu)):
+                        yu[i] = ysort[uidx == i].mean()
+                    try:
+                        s = None if (spline_smoothing < 0) else spline_smoothing
+                        spl = UnivariateSpline(xu, yu, k=k, s=s)
+                        return spl(xeval), spl(xdata), None
+                    except Exception:
+                        pass #Fall through to polynomial fallback below
+        #polynomial (default, and spline fallback for too few/degenerate datapoints)
+        p = np.zeros(order+1, np.float64)
+        p[0] = ydata[0] if (len(ydata) > 0) else 0.
+        lsq = leastsq(polyResiduals, p, args=(xdata,ydata,order))
+        return polyFunction(lsq[0], xeval, order), polyFunction(lsq[0], xdata, order), lsq[0]
+    #end fitTraceCurve
+
+    def checkFitSanity(self, coeffs, order, xin, yin, yout, evalFunc, maxAbsVal, label):
+        vals = evalFunc(coeffs, order)
+        if (vals.size == 0 or np.abs(vals).max() <= maxAbsVal):
+            return (coeffs, order, True)
+        print("rectifyProcess::checkFitSanity> WARNING: "+label+" fit produced out-of-range transform values (max abs = "+formatNum(np.abs(vals).max())+", limit = "+formatNum(maxAbsVal)+").  Retrying with a linear fit.")
+        self._log.writeLog(__name__, label+" fit produced out-of-range transform values (max abs = "+formatNum(np.abs(vals).max())+", limit = "+formatNum(maxAbsVal)+").  Retrying with a linear fit.", type=fatboyLog.WARNING)
+        if (order <= 1):
+            print("rectifyProcess::checkFitSanity> ERROR: "+label+" fit is unusable even at linear order.  This region will not be rectified!")
+            self._log.writeLog(__name__, label+" fit is unusable even at linear order.  This region will not be rectified!", type=fatboyLog.ERROR)
+            return (coeffs, order, False)
+        lowOrder = 1
+        lowTerms = 0
+        for j in range(lowOrder+2):
+            lowTerms += j
+        p = np.zeros(lowTerms)
+        #Initial guess is f(x_in, y_in) = x_in, matching the convention used for the original fit
+        p[1] = 1
+        try:
+            lsq = leastsq(surfaceResiduals, p, args=(xin, yin, yout, lowOrder))
+        except Exception as ex:
+            print("rectifyProcess::checkFitSanity> ERROR: "+label+" linear fallback fit failed: "+str(ex)+".  This region will not be rectified!")
+            self._log.writeLog(__name__, label+" linear fallback fit failed: "+str(ex)+".  This region will not be rectified!", type=fatboyLog.ERROR)
+            return (coeffs, order, False)
+        newCoeffs = lsq[0]
+        newVals = evalFunc(newCoeffs, lowOrder)
+        if (newVals.size == 0 or np.abs(newVals).max() <= maxAbsVal):
+            print("\t\tLinear fallback fit succeeded for "+label+".")
+            self._log.writeLog(__name__, "Linear fallback fit succeeded for "+label+".", printCaller=False, tabLevel=2)
+            return (newCoeffs, lowOrder, True)
+        print("rectifyProcess::checkFitSanity> ERROR: "+label+" fit is unusable even at linear order.  This region will not be rectified!")
+        self._log.writeLog(__name__, label+" fit is unusable even at linear order.  This region will not be rectified!", type=fatboyLog.ERROR)
+        return (coeffs, order, False)
+    #end checkFitSanity
+
+    ## Fit a single whole_chip-style surface from whatever (xin, yin, yout) datapoints are
+    ## passed in, with the same leastsq + iterative sigma-clip as calculateMOSContinuaTrans's
+    ## own whole_chip branch. Used as a fallback in independent_slitlets mode: when a slit has
+    ## no continuum (or an unusable per-slit fit) but *other* slits in this exposure do, this
+    ## gives a real pooled surface fit from those good slits instead of an untransformed
+    ## identity fallback. Returns None if there isn't enough data to fit at all.
+    def fitPooledGoodSlitsTransform(self, xin, yin, yout, fit_order):
+        if (len(xin) < 10):
+            return None
+        xin = np.array(xin, dtype=np.float64)
+        yin = np.array(yin, dtype=np.float64)
+        yout = np.array(yout, dtype=np.float64)
+        terms = 0
+        for j in range(fit_order+2):
+            terms += j
+        p = np.zeros(terms)
+        p[1] = 1
+        try:
+            lsq = leastsq(surfaceResiduals, p, args=(xin, yin, yout, fit_order))
+        except Exception:
+            return None
+        coeffs = lsq[0]
+        yprime = surfaceFunction(coeffs, xin, yin, fit_order)
+        yresid = yprime-yout
+        residstddev = yresid.std()
+        if (residstddev == 0):
+            return (coeffs, fit_order)
+        residmean = yresid.mean()
+        sigThresh = 2
+        niter = 0
+        bad = np.where(np.abs(yresid-residmean)/residstddev > sigThresh)
+        while (len(bad[0]) > 0 and len(xin) > 10):
+            niter += 1
+            good = (np.abs(yresid-residmean)/residstddev <= sigThresh)
+            xin, yin, yout = xin[good], yin[good], yout[good]
+            try:
+                lsq = leastsq(surfaceResiduals, coeffs, args=(xin, yin, yout, fit_order))
+            except Exception:
+                break
+            coeffs = lsq[0]
+            yprime = surfaceFunction(coeffs, xin, yin, fit_order)
+            yresid = yprime-yout
+            residmean = yresid.mean()
+            residstddev = yresid.std()
+            if (niter > 2):
+                sigThresh += 0.2
+            if (residstddev == 0):
+                break
+            bad = np.where(np.abs(yresid-residmean)/residstddev > sigThresh)
+        return (coeffs, fit_order)
+    #end fitPooledGoodSlitsTransform
+
+    def shiftOnlyCoeffs(self, q, order):
+        """Coefficients, in the term layout of surfaceFunction (no constant term), of the shift-only model
+        y_out = y_in + a_1 x + a_2 x^2 + ... for the shift parameters q = (a_1 ... a_order).  The y term is fixed at 1,
+        all cross terms are 0.
+        """
+        nterms = (order+1)*(order+2)//2
+        coeffs = np.zeros(nterms)
+        i = 0
+        for j in range(order+1):
+            for l in range(j+1):
+                if (l == 0 and j >= 1):
+                    coeffs[i] = q[j-1]
+                elif (j == 1 and l == 1):
+                    coeffs[i] = 1.0
+                i += 1
+        return coeffs
+    #end shiftOnlyCoeffs
+
+    def fitSlitContinuum(self, p, x, y, out, order, mode):
+        """Fit the transformation of one MOS slit's continuum.
+
+        mode 'surface' (default): full 2-d polynomial in (x, y) by leastsq from the guess p.
+        mode 'shift_only': y_out = y_in + g(x); the trace only moves rows along the dispersion axis and the
+        cross-dispersion scale is held at 1.  A slit with ONE continuum has data at a single row, so the y terms of
+        the 2-d fit are unconstrained and leastsq invents a scale (e.g. 1.8, compressing a nod pair 16 px apart to
+        4 px); shift_only cannot.
+
+        Args:
+            p: starting coefficients.  x, y, out: trace point coordinates and target output coordinate.
+            order: polynomial order.  mode: 'surface' or 'shift_only'.
+        Returns:
+            coefficient vector in surfaceFunction layout.
+        """
+        if (mode == "shift_only"):
+            q = leastsq(self.shiftOnlyResiduals, np.zeros(order), args=(x, y, out, order))[0]
+            return self.shiftOnlyCoeffs(q, order)
+        return leastsq(surfaceResiduals, p, args=(x, y, out, order))[0]
+    #end fitSlitContinuum
+
+    def shiftOnlyResiduals(self, q, x, y, out, order):
+        """leastsq residuals (out - model) of the shift-only model for parameters q at points (x, y)."""
+        return out - surfaceFunction(self.shiftOnlyCoeffs(q, order), x, y, order)
+    #end shiftOnlyResiduals
+
     def calculateMOSContinuaTrans(self, fdu, coords, mosMode, calibs):
         if (isinstance(coords, str) and os.access(coords, os.F_OK)):
             #This is a coord_list filename
-            coord_list = loadtxt(coords)
+            coord_list = np.loadtxt(coords)
             if (mosMode == "use_slitpos"):
                 (xin, yin, yout, xslitin) = (coord_list[:,0], coord_list[:,1], coord_list[:,2], coord_list[:,3])
             elif (mosMode == "independent_slitlets"):
-                (xin, yin, yout, islit, iseg) = (coord_list[:,0], coord_list[:,1], coord_list[:,2], coord_list[:,3])
+                #Was (xin, yin, yout, islit, iseg) = (...4 columns...) -- 5 names unpacked from
+                #a 4-element tuple, an immediate ValueError the moment this branch ran, plus
+                #coord_list[:4] below sliced rows not the iseg column (missing comma).  Never
+                #caught because every real run passes coords as a tuple straight from
+                #traceMOSContinuaRectification, not a filename -- see rectify audit notes.
+                (xin, yin, yout, islit) = (coord_list[:,0], coord_list[:,1], coord_list[:,2], coord_list[:,3])
                 if (coord_list.shape[1] > 4):
-                    iseg = coord_list[:4]
+                    iseg = coord_list[:,4]
                 else:
-                    iseg = zeros(len(islit))
+                    iseg = np.zeros(len(islit))
             elif (mosMode == "whole_chip"):
                 (xin, yin, yout) = (coord_list[:,0], coord_list[:,1], coord_list[:,2])
             else:
@@ -1275,6 +1652,12 @@ class rectifyProcess(fatboyProcess):
         fit_order = int(self.getOption("mos_fit_order", fdu.getTag()))
         maxSlitWidth = float(self.getOption("mos_max_slit_width", fdu.getTag()))
         n_segments = int(self.getOption("n_segments", fdu.getTag()))
+        maxTransformFactor = float(self.getOption("rectify_max_transform_factor", fdu.getTag()))
+        #Count of slits/segments left untransformed (no data, or fit unusable even at linear
+        #order) -- only independent_slitlets mode can partially fail like this (use_slitpos
+        #and whole_chip are single global fits with no per-slit fallback), but init this here
+        #so it's always defined for the summary check after the mosMode if/elif chain below.
+        n_slits_not_rectified = 0
         useCenterAsZero = False
         if (self.getOption("use_zero_as_center_fitting", fdu.getTag()).lower() == "yes"):
             useCenterAsZero = True
@@ -1288,7 +1671,7 @@ class rectifyProcess(fatboyProcess):
             ysize = fdu.getShape()[1]
 
         if (not calibs['slitmask'].hasProperty("nslits")):
-            calibs['slitmask'].setProperty("nslits", calibs['slitmask'].getData().max())
+            calibs['slitmask'].setProperty("nslits", int(calibs['slitmask'].getData(force_cpu=True).max()))
         nslits = calibs['slitmask'].getProperty("nslits")
         if (calibs['slitmask'].hasProperty("regions")):
             (sylo, syhi, slitx, slitw) = calibs['slitmask'].getProperty("regions")
@@ -1303,9 +1686,9 @@ class rectifyProcess(fatboyProcess):
                 print("rectifyProcess::calculateMOSContinuaTrans> No region file given.  Calculating regions from slitmask...")
                 self._log.writeLog(__name__, "No region file given.  Calculating regions from slitmask...")
                 if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                    cut1d = calibs['slitmask'].getData()[:,xsize//2].astype(float64)
+                    cut1d = calibs['slitmask'].getData()[:,xsize//2].astype(np.float64)
                 elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                    cut1d = calibs['slitmask'].getData()[xsize//2,:].astype(float64)
+                    cut1d = calibs['slitmask'].getData()[xsize//2,:].astype(np.float64)
                 #detect nonzero points in 1-d cut to find regions
                 slitlets = extractNonzeroRegions(cut1d, 10) #min_width = 10
                 if (slitlets is None):
@@ -1316,8 +1699,8 @@ class rectifyProcess(fatboyProcess):
                     return None
                 sylo = slitlets[:,0]
                 syhi = slitlets[:,1]
-                slitx = array([xsize//2]*len(sylo))
-                slitw = array([3]*len(sylo))
+                slitx = np.array([xsize//2]*len(sylo))
+                slitw = np.array([3]*len(sylo))
             else:
                 #Read region file
                 if (regFile.endswith(".reg")):
@@ -1334,9 +1717,9 @@ class rectifyProcess(fatboyProcess):
                     return None
             calibs['slitmask'].setProperty("regions", (sylo, syhi, slitx, slitw))
 
-        ytransData = zeros(calibs['slitmask'].getData().shape, dtype=float32)
+        ytransData = np.zeros(calibs['slitmask'].getData().shape, dtype=np.float32)
         #Use GPU to calculuate xind
-        xind = arange(xsize, dtype=float32)
+        xind = np.arange(xsize, dtype=np.float32)
         if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
             xind = xind.reshape((xsize,1))
         if (self._fdb.getGPUMode()):
@@ -1346,19 +1729,19 @@ class rectifyProcess(fatboyProcess):
                 yind = calcXin(ysize, xsize)
         else:
             if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                yind = (arange(xsize*ysize).reshape(ysize,xsize) // xsize).astype(float32)
+                yind = (np.arange(xsize*ysize).reshape(ysize,xsize) // xsize).astype(np.float32)
             elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                yind = arange(xsize*ysize, dtype=float32).reshape(xsize,ysize) % ysize
+                yind = np.arange(xsize*ysize, dtype=np.float32).reshape(xsize,ysize) % ysize
         #+1 because region files start at corner=(1,1) not (0,0)
-        rylo = zeros(len(slitx), dtype=float32)+1.
-        ryhi = zeros(len(slitx), dtype=float32)+1.
+        rylo = np.zeros(len(slitx), dtype=np.float32)+1.
+        ryhi = np.zeros(len(slitx), dtype=np.float32)+1.
 
         if (mosMode == "use_slitpos"):
             #Convert to arrays
-            xin = array(xin)
-            yin = array(yin)
-            yout = array(yout)
-            xslitin = array(xslitin)
+            xin = np.array(xin)
+            yin = np.array(yin)
+            yout = np.array(yout)
+            xslitin = np.array(xslitin)
             if (useCenterAsZero):
                 #Subtract x0
                 x0 = xsize//2
@@ -1371,7 +1754,7 @@ class rectifyProcess(fatboyProcess):
             for i in range(fit_order+2):
                 nterms+=i
                 terms+=nterms
-            p = zeros(terms)
+            p = np.zeros(terms)
             p[2] = 1
             try:
                 lsq = leastsq(surface3dResiduals, p, args=(xin, yin, xslitin, yout, fit_order))
@@ -1398,10 +1781,10 @@ class rectifyProcess(fatboyProcess):
             sigThresh = 2
             niter = 0
             norig = len(yout)
-            bad = where(abs(yresid-residmean)/residstddev > sigThresh)
+            bad = np.where(np.abs(yresid-residmean)/residstddev > sigThresh)
             while (len(bad[0]) > 0):
                 niter += 1
-                good = (abs(yresid-residmean)/residstddev <= sigThresh)
+                good = (np.abs(yresid-residmean)/residstddev <= sigThresh)
                 xin = xin[good]
                 yin = yin[good]
                 yout = yout[good]
@@ -1426,7 +1809,7 @@ class rectifyProcess(fatboyProcess):
                 if (niter > 2):
                     #Gradually increase sigma threshold
                     sigThresh += 0.2
-                bad = where(abs(yresid-residmean)/residstddev > sigThresh)
+                bad = np.where(np.abs(yresid-residmean)/residstddev > sigThresh)
             print("\tAfter "+str(niter)+" passes, kept "+str(len(yout))+" of "+str(norig)+" datapoints.  Fit: "+formatList(lsq[0]))
             print("\tData - fit mean: "+formatNum(residmean)+"\tsigma: "+formatNum(residstddev))
             self._log.writeLog(__name__, "After "+str(niter)+" passes, kept "+str(len(yout))+" of "+str(norig)+" datapoints.  Fit: "+formatList(lsq[0]), printCaller=False, tabLevel=1)
@@ -1434,15 +1817,62 @@ class rectifyProcess(fatboyProcess):
 
 
             #Create "z" indicies = slitx for each slitlet
-            z = zeros(calibs['slitmask'].getData().shape, dtype=float32)
+            z = np.zeros(calibs['slitmask'].getData().shape, dtype=np.float32)
             for slitidx in range(nslits):
                 z[calibs['slitmask'].getData() == (slitidx+1)] = slitx[slitidx]
 
+            #Sanity-check this fit before using it to build the transform (same rationale as
+            #checkFitSanity, but this is a 3-variable surface fit so it can't reuse that
+            #helper directly).  Only check within actual slit pixels (z != 0) since those are
+            #the only ones that end up in the final transform.
+            #xind can be 1-d (horizontal dispersion) while yind/z are always 2-d --
+            #surface3dFunction sizes its output array from x's shape alone, so a bare 1-d
+            #xind broadcasts against 2-d yind/z during accumulation but can't be written
+            #back into a 1-d output; broadcast xind to yind's shape first to avoid that.
+            xind3d = np.broadcast_to(xind, yind.shape) if (xind.shape != yind.shape) else xind
+            def evalTrans3d(cf, ordr):
+                return surface3dFunction(cf, xind3d, yind, z, ordr)[z != 0]
+            maxAbsVal = maxTransformFactor*ysize
+            vals = evalTrans3d(coeffs, fit_order)
+            usedOrder = fit_order
+            fitOk = True
+            if (vals.size > 0 and np.abs(vals).max() > maxAbsVal):
+                print("rectifyProcess::calculateMOSContinuaTrans> WARNING: use_slitpos continuum trace fit produced out-of-range transform values (max abs = "+formatNum(np.abs(vals).max())+", limit = "+formatNum(maxAbsVal)+").  Retrying with a linear fit.")
+                self._log.writeLog(__name__, "use_slitpos continuum trace fit produced out-of-range transform values (max abs = "+formatNum(np.abs(vals).max())+", limit = "+formatNum(maxAbsVal)+").  Retrying with a linear fit.", type=fatboyLog.WARNING)
+                lowOrder = 1
+                lowTerms = 0
+                lowNterms = 0
+                for i in range(lowOrder+2):
+                    lowNterms += i
+                    lowTerms += lowNterms
+                p = np.zeros(lowTerms)
+                p[2] = 1
+                lowVals = None
+                try:
+                    lowLsq = leastsq(surface3dResiduals, p, args=(xin, yin, xslitin, yout, lowOrder))
+                    lowCoeffs = lowLsq[0]
+                    lowVals = evalTrans3d(lowCoeffs, lowOrder)
+                except Exception as ex:
+                    pass
+                if (lowVals is not None and (lowVals.size == 0 or np.abs(lowVals).max() <= maxAbsVal)):
+                    print("\t\tLinear fallback fit succeeded for use_slitpos continuum trace.")
+                    self._log.writeLog(__name__, "Linear fallback fit succeeded for use_slitpos continuum trace.", printCaller=False, tabLevel=2)
+                    coeffs = lowCoeffs
+                    usedOrder = lowOrder
+                else:
+                    print("rectifyProcess::calculateMOSContinuaTrans> ERROR: use_slitpos continuum trace fit is unusable even at linear order! Discarding Image "+fdu.getFullId()+"!")
+                    self._log.writeLog(__name__, "use_slitpos continuum trace fit is unusable even at linear order!  Discarding Image "+fdu.getFullId()+"!", type=fatboyLog.ERROR)
+                    fitOk = False
+            if (not fitOk):
+                #disable this FDU
+                fdu.disable()
+                return None
+
             if (self._fdb.getGPUMode()):
                 #Use GPU for ytransData calculation, CPU for others
-                ytransData = calcTrans3d(xind, yind, z, coeffs, fit_order)
+                ytransData = calcTrans3d(xind, yind, z, coeffs, usedOrder)
             i = 0
-            for x in range(fit_order+1):
+            for x in range(usedOrder+1):
                 for l in range(1,x+2):
                     for k in range(1,l+1):
                         if (useCenterAsZero):
@@ -1459,9 +1889,9 @@ class rectifyProcess(fatboyProcess):
                 ytransData *= (z != 0)
         elif (mosMode == "whole_chip"):
             #Convert to arrays
-            xin = array(xin)
-            yin = array(yin)
-            yout = array(yout)
+            xin = np.array(xin)
+            yin = np.array(yin)
+            yout = np.array(yout)
             if (useCenterAsZero):
                 #Subtract x0
                 x0 = xsize//2
@@ -1471,7 +1901,7 @@ class rectifyProcess(fatboyProcess):
             terms = 0
             for j in range(fit_order+2):
                 terms+=j
-            p = zeros(terms)
+            p = np.zeros(terms)
             #Initial guess is f(x_in, y_in) = x_in
             p[1] = 1
 
@@ -1508,10 +1938,10 @@ class rectifyProcess(fatboyProcess):
             sigThresh = 2
             niter = 0
             norig = len(yout)
-            bad = where(abs(yresid-residmean)/residstddev > sigThresh)
+            bad = np.where(np.abs(yresid-residmean)/residstddev > sigThresh)
             while (len(bad[0]) > 0):
                 niter += 1
-                good = (abs(yresid-residmean)/residstddev <= sigThresh)
+                good = (np.abs(yresid-residmean)/residstddev <= sigThresh)
                 xin = xin[good]
                 yin = yin[good]
                 yout = yout[good]
@@ -1535,34 +1965,126 @@ class rectifyProcess(fatboyProcess):
                 if (niter > 2):
                     #Gradually increase sigma threshold
                     sigThresh += 0.2
-                bad = where(abs(yresid-residmean)/residstddev > sigThresh)
+                bad = np.where(np.abs(yresid-residmean)/residstddev > sigThresh)
             print("\tAfter "+str(niter)+" passes, kept "+str(len(yout))+" of "+str(norig)+" datapoints.  Fit: "+formatList(lsq[0]))
             print("\tData - fit mean: "+formatNum(residmean)+"\tsigma: "+formatNum(residstddev))
             self._log.writeLog(__name__, "After "+str(niter)+" passes, kept "+str(len(yout))+" of "+str(norig)+" datapoints.  Fit: "+formatList(lsq[0]), printCaller=False, tabLevel=1)
             self._log.writeLog(__name__, "Data - fit mean: "+formatNum(residmean)+"\tsigma: "+formatNum(residstddev), printCaller=False, tabLevel=1)
 
-            ytransData = surfaceFunction(lsq[0], xind, yind, fit_order)
+            def evalTrans(cf, ordr):
+                return surfaceFunction(cf, xind, yind, ordr)
+            (coeffs, usedOrder, fitOk) = self.checkFitSanity(coeffs, fit_order, xin, yin, yout, evalTrans, maxTransformFactor*ysize, "whole_chip continuum trace")
+            if (not fitOk):
+                #Even a linear fit was unusable -- for whole_chip mode this is one fit for
+                #the entire frame, so there's no single bad slit to fall back around; treat
+                #it the same as having no usable continuum at all.
+                print("rectifyProcess::calculateMOSContinuaTrans> ERROR: Could not find a usable continuum fit for whole_chip mode! Discarding Image "+fdu.getFullId()+"!")
+                self._log.writeLog(__name__, "Could not find a usable continuum fit for whole_chip mode!  Discarding Image "+fdu.getFullId()+"!", type=fatboyLog.ERROR)
+                #disable this FDU
+                fdu.disable()
+                return None
+            ytransData = evalTrans(coeffs, usedOrder)
             i = 0
-            for j in range(fit_order+1):
+            for j in range(usedOrder+1):
                 for l in range(j+1):
                     if (useCenterAsZero):
-                        rylo += lsq[0][i]*(slitx-x0)**(j-l)*sylo**l
-                        ryhi += lsq[0][i]*(slitx-x0)**(j-l)*syhi**l
+                        rylo += coeffs[i]*(slitx-x0)**(j-l)*sylo**l
+                        ryhi += coeffs[i]*(slitx-x0)**(j-l)*syhi**l
                     else:
-                        rylo += lsq[0][i]*slitx**(j-l)*sylo**l
-                        ryhi += lsq[0][i]*slitx**(j-l)*syhi**l
+                        rylo += coeffs[i]*slitx**(j-l)*sylo**l
+                        ryhi += coeffs[i]*slitx**(j-l)*syhi**l
                     i+=1
         elif (mosMode == "independent_slitlets"):
             #Convert to arrays
-            xin = array(xin)
-            yin = array(yin)
-            yout = array(yout)
-            islit = array(islit)
-            iseg = array(iseg)
+            xin = np.array(xin)
+            yin = np.array(yin)
+            yout = np.array(yout)
+            islit = np.array(islit)
+            iseg = np.array(iseg)
 
             #Use helper method to all ylo, yhi for each slit in each frame
             (ylos, yhis, slitx, slitw) = findRegions(calibs['slitmask'].getData(), nslits, calibs['slitmask'], gpu=self._fdb.getGPUMode(), log=self._log)
 
+            fallbackMode = self.getOption("independent_slitlets_fallback", fdu.getTag()).lower()
+            neighborCount = int(self.getOption("independent_slitlets_neighbor_count", fdu.getTag()))
+            pooledFit = False #tri-state: False = not yet attempted, None = attempted and failed, else (coeffs, order)
+            neighborFits = dict() #keyed by slitidx -- each failing slit has its own nearest neighbors
+
+            #Physical (cross-dispersion) center of each slit, used to find the nearest good
+            #slits for independent_slitlets_fallback=nearest_neighbor_slits
+            slitCenters = (ylos+yhis)/2.0
+
+            def fitNeighborTransform(slitidx):
+                #Nearest neighborCount OTHER good (not guide-star-box) slits with any usable
+                #data, by physical distance -- pools across all their segments, same scope as
+                #pooled_good_slits.  Cached per failing slitidx since every segment of the
+                #same slit wants the same neighbor set.
+                if (slitidx in neighborFits):
+                    return neighborFits[slitidx]
+                candidates = [j for j in range(nslits) if (j != slitidx and slitw[j] <= maxSlitWidth and (islit == j+1).any())]
+                candidates.sort(key=lambda j: abs(slitCenters[j]-slitCenters[slitidx]))
+                nearest = candidates[:neighborCount]
+                fit = None
+                if (len(nearest) > 0):
+                    neighborMask = np.zeros(len(xin), dtype=bool)
+                    for j in nearest:
+                        neighborMask |= (islit == j+1)
+                    fit = self.fitPooledGoodSlitsTransform(xin[neighborMask], yin[neighborMask], yout[neighborMask], fit_order)
+                    if (fit is not None):
+                        print("\tSlit "+str(slitidx+1)+": fit surface from "+str(len(nearest))+" nearest slit(s) "+str([j+1 for j in nearest])+" as independent_slitlets_fallback.")
+                        self._log.writeLog(__name__, "Slit "+str(slitidx+1)+": fit surface from "+str(len(nearest))+" nearest slit(s) "+str([j+1 for j in nearest])+" as independent_slitlets_fallback.", printCaller=False, tabLevel=1)
+                neighborFits[slitidx] = fit
+                return fit
+
+            #Fill in ytransData for a slit/segment that couldn't get its own independent fit.
+            #Uses a substitute surface fit from other slits' data if independent_slitlets_fallback
+            #is set to pooled_good_slits (every other usable slit) or nearest_neighbor_slits (just
+            #the independent_slitlets_neighbor_count physically nearest usable slits) and one is
+            #available; otherwise (or if that fit itself fails) falls back to the original identity
+            #(untransformed) behavior.  See the rectify audit notes for a leave-one-out comparison
+            #of these three options on real data.
+            def applyIndependentSlitletFallback(slitidx, ylo, yhi, sxlo, sxhi, currMask):
+                nonlocal pooledFit
+                fit = None
+                if (fallbackMode == "pooled_good_slits"):
+                    if (pooledFit is False):
+                        goodMask = np.ones(len(xin), dtype=bool)
+                        for j in range(nslits):
+                            if (slitw[j] > maxSlitWidth):
+                                goodMask &= (islit != (j+1))
+                        pooledFit = self.fitPooledGoodSlitsTransform(xin[goodMask], yin[goodMask], yout[goodMask], fit_order)
+                        if (pooledFit is not None):
+                            print("\tFit pooled whole_chip-style surface from good slits as independent_slitlets_fallback.")
+                            self._log.writeLog(__name__, "Fit pooled whole_chip-style surface from good slits as independent_slitlets_fallback.", printCaller=False, tabLevel=1)
+                    fit = pooledFit
+                elif (fallbackMode == "nearest_neighbor_slits"):
+                    fit = fitNeighborTransform(slitidx)
+                if (fit is not None):
+                    (pcoeffs, pOrder) = fit
+                    #xind only varies along the dispersion axis (shape (xsize,) for
+                    #DISPERSION_HORIZONTAL, (xsize,1) for DISPERSION_VERTICAL -- see its
+                    #definition above), so it must be sliced by sxlo:sxhi alone and left to
+                    #broadcast against yind, exactly like the real per-slit fit's own evalTrans
+                    #closure above does.  The previous xind[ylo:yhi,sxlo:sxhi] /
+                    #xind[sxlo:sxhi,ylo:yhi] here indexed xind's cross-dispersion axis, which
+                    #either raised IndexError (HORIZONTAL, xind is 1-d) or silently produced a
+                    #0-width empty slice past column 0 (VERTICAL, xind has shape (xsize,1)) --
+                    #this fallback had never actually been exercised by any successful real run
+                    #before the audit's smoke test caught it (see rectify audit notes).
+                    if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
+                        ytransData[ylo:yhi,sxlo:sxhi][currMask] = surfaceFunction(pcoeffs, xind[sxlo:sxhi], yind[ylo:yhi,sxlo:sxhi], pOrder)[currMask]
+                    else:
+                        ytransData[sxlo:sxhi,ylo:yhi][currMask] = surfaceFunction(pcoeffs, xind[sxlo:sxhi], yind[sxlo:sxhi,ylo:yhi], pOrder)[currMask]
+                    return True
+                #Fall back to identity (previous behavior)
+                if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
+                    ytransData[ylo:yhi,sxlo:sxhi][currMask] = yind[ylo:yhi,sxlo:sxhi][currMask]
+                else:
+                    ytransData[sxlo:sxhi,ylo:yhi][currMask] = yind[sxlo:sxhi,ylo:yhi][currMask]
+                return False
+            #end applyIndependentSlitletFallback
+
+            yModel = self.getOption("mos_continuum_y_model", fdu.getTag()).lower()
             for slitidx in range(nslits):
                 if (slitw[slitidx] > maxSlitWidth):
                     print("\tSlit "+str(slitidx+1)+" is a guide star box.  Skipping!")
@@ -1588,13 +2110,16 @@ class rectifyProcess(fatboyProcess):
 
                     b = (islit == slitidx+1)*(iseg == seg)
                     if (b.sum() == 0):
-                        #No data fit for this slitlet.
-                        print("rectifyProcess::calculateMOSContinuaTrans> Warning: No data found to rectify "+seg_name+"slitlet "+str(slitidx+1)+"!  This slitlet will not be rectified!")
-                        self._log.writeLog(__name__, "No data found to rectify "+seg_name+"slitlet "+str(slitidx+1)+"!  This slitlet will not be rectified!", type=fatboyLog.WARNING)
-                        if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                            ytransData[ylo:yhi,sxlo:sxhi][currMask] = yind[ylo:yhi,sxlo:sxhi][currMask]
-                        elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                            ytransData[sxlo:sxhi,ylo:yhi][currMask] = yind[sxlo:sxhi,ylo:yhi][currMask]
+                        #No data to fit for this slitlet -- fall back to the pooled-good-slits
+                        #surface (independent_slitlets_fallback=pooled_good_slits) or leave it
+                        #untransformed (identity, previous behavior). Either way this is a real
+                        #quality problem (not just informational), so log it as an ERROR and
+                        #count it for the summary below rather than let it pass as a quiet WARNING.
+                        usedFallback = applyIndependentSlitletFallback(slitidx, ylo, yhi, sxlo, sxhi, currMask)
+                        msg = "No data found to rectify "+seg_name+"slitlet "+str(slitidx+1)+"!  "+("Used "+fallbackMode+" fallback." if usedFallback else "This slitlet will not be rectified!")
+                        print("rectifyProcess::calculateMOSContinuaTrans> ERROR: "+msg)
+                        self._log.writeLog(__name__, msg, type=fatboyLog.ERROR)
+                        n_slits_not_rectified += 1
                         rylo[slitidx] = sylo[slitidx]
                         ryhi[slitidx] = syhi[slitidx]
                         continue
@@ -1612,14 +2137,14 @@ class rectifyProcess(fatboyProcess):
                     terms = 0
                     for j in range(fit_order+2):
                         terms+=j
-                    p = zeros(terms)
+                    p = np.zeros(terms)
                     #Initial guess is f(x_in, y_in) = x_in
                     p[1] = 1
                     try:
-                        print ("P",p)
-                        print (len(slitxin), len(slityin), len(slityout), fit_order, terms)
-                        print ("SLITIDX", slitidx+1, seg)
-                        lsq = leastsq(surfaceResiduals, p, args=(slitxin, slityin, slityout, fit_order))
+                        #print ("P",p)
+                        #print (len(slitxin), len(slityin), len(slityout), fit_order, terms)
+                        #print ("SLITIDX", slitidx+1, seg)
+                        lsq = (self.fitSlitContinuum(p, slitxin, slityin, slityout, fit_order, yModel),)
                     except Exception as ex:
                         print("rectifyProcess::calculateMOSContinuaTrans> ERROR performing least squares fit: "+str(ex)+"! Discarding Image "+fdu.getFullId()+"!")
                         self._log.writeLog(__name__, "ERROR performing least squares fit: "+str(ex)+"! Discarding Image "+fdu.getFullId()+"!", type=fatboyLog.ERROR)
@@ -1643,17 +2168,17 @@ class rectifyProcess(fatboyProcess):
                     sigThresh = 2
                     niter = 0
                     norig = len(slityout)
-                    bad = where(abs(yresid-residmean)/residstddev > sigThresh)
+                    bad = np.where(np.abs(yresid-residmean)/residstddev > sigThresh)
                     while (len(bad[0]) > 0):
                         niter += 1
-                        good = (abs(yresid-residmean)/residstddev <= sigThresh)
+                        good = (np.abs(yresid-residmean)/residstddev <= sigThresh)
                         slitxin = slitxin[good]
                         slityin = slityin[good]
                         slityout = slityout[good]
                         #Refit, use last actual fit coordinates as input guess
                         p = coeffs
                         try:
-                            lsq = leastsq(surfaceResiduals, p, args=(slitxin, slityin, slityout, fit_order))
+                            lsq = (self.fitSlitContinuum(p, slitxin, slityin, slityout, fit_order, yModel),)
                         except Exception as ex:
                             print("rectifyProcess::calculateMOSContinuaTrans> ERROR performing least squares fit: "+str(ex)+"! Discarding Image "+fdu.getFullId()+"!")
                             self._log.writeLog(__name__, "ERROR performing least squares fit: "+str(ex)+"! Discarding Image "+fdu.getFullId()+"!", type=fatboyLog.ERROR)
@@ -1670,7 +2195,7 @@ class rectifyProcess(fatboyProcess):
                         if (niter > 2):
                             #Gradually increase sigma threshold
                             sigThresh += 0.2
-                        bad = where(abs(yresid-residmean)/residstddev > sigThresh)
+                        bad = np.where(np.abs(yresid-residmean)/residstddev > sigThresh)
                     print("\t\tAfter "+str(niter)+" passes, kept "+str(len(slityout))+" of "+str(norig)+" datapoints.  Fit: "+formatList(lsq[0]))
                     print("\t\tData - fit mean: "+formatNum(residmean)+"\tsigma: "+formatNum(residstddev))
                     self._log.writeLog(__name__, "After "+str(niter)+" passes, kept "+str(len(slityout))+" of "+str(norig)+" datapoints.  Fit: "+formatList(lsq[0]), printCaller=False, tabLevel=2)
@@ -1679,35 +2204,58 @@ class rectifyProcess(fatboyProcess):
                     #f.write(str(slitidx)+'\t'+str(seg)+'\t'+str(fit_order)+'\t'+str(len(slityout))+'\t'+str(norig)+'\t'+str(residstddev)+'\n')
                     #f.close()
 
-                    if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                        if (useCenterAsZero):
-                            ytransData[ylo:yhi,sxlo:sxhi][currMask] = surfaceFunction(coeffs, xind[sxlo:sxhi]-x0, yind[ylo:yhi,sxlo:sxhi], fit_order)[currMask]
+                    #evalTrans returns the actual transform values that will be written to
+                    #ytransData for this slit/segment, for the sanity check below
+                    def evalTrans(cf, ordr):
+                        if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
+                            xarg = (xind[sxlo:sxhi]-x0) if useCenterAsZero else xind[sxlo:sxhi]
+                            return surfaceFunction(cf, xarg, yind[ylo:yhi,sxlo:sxhi], ordr)[currMask]
                         else:
-                            ytransData[ylo:yhi,sxlo:sxhi][currMask] = surfaceFunction(coeffs, xind[sxlo:sxhi], yind[ylo:yhi,sxlo:sxhi], fit_order)[currMask]
-                    elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                        if (useCenterAsZero):
-                            ytransData[sxlo:sxhi,ylo:yhi][currMask] = surfaceFunction(coeffs, xind[sxlo:sxhi]-x0, yind[sxlo:sxhi,ylo:yhi], fit_order)[currMask]
-                        else:
-                            ytransData[sxlo:sxhi,ylo:yhi][currMask] = surfaceFunction(coeffs, xind[sxlo:sxhi], yind[sxlo:sxhi,ylo:yhi], fit_order)[currMask]
+                            xarg = (xind[sxlo:sxhi]-x0) if useCenterAsZero else xind[sxlo:sxhi]
+                            return surfaceFunction(cf, xarg, yind[sxlo:sxhi,ylo:yhi], ordr)[currMask]
+                    (coeffs, segFitOrder, fitOk) = self.checkFitSanity(coeffs, fit_order, slitxin, slityin, slityout, evalTrans, maxTransformFactor*ysize, seg_name+"Slit "+str(slitidx+1))
 
-                    i = 0
-                    seg_rylo = 1 #+1 because region files start at corner=(1,1) not (0,0)
-                    seg_ryhi = 1
-                    for j in range(fit_order+1):
-                        for l in range(j+1):
-                            if (useCenterAsZero):
-                                seg_rylo += lsq[0][i]*(slitx[slitidx]-x0)**(j-l)*sylo[slitidx]**l
-                                seg_ryhi += lsq[0][i]*(slitx[slitidx]-x0)**(j-l)*syhi[slitidx]**l
-                            else:
-                                seg_rylo += lsq[0][i]*(slitx[slitidx])**(j-l)*sylo[slitidx]**l
-                                seg_ryhi += lsq[0][i]*(slitx[slitidx])**(j-l)*syhi[slitidx]**l
-                            i+=1
+                    if (fitOk):
+                        transVals = evalTrans(coeffs, segFitOrder)
+                        if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
+                            ytransData[ylo:yhi,sxlo:sxhi][currMask] = transVals
+                        elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
+                            ytransData[sxlo:sxhi,ylo:yhi][currMask] = transVals
+
+                        i = 0
+                        seg_rylo = 1 #+1 because region files start at corner=(1,1) not (0,0)
+                        seg_ryhi = 1
+                        for j in range(segFitOrder+1):
+                            for l in range(j+1):
+                                if (useCenterAsZero):
+                                    seg_rylo += coeffs[i]*(slitx[slitidx]-x0)**(j-l)*sylo[slitidx]**l
+                                    seg_ryhi += coeffs[i]*(slitx[slitidx]-x0)**(j-l)*syhi[slitidx]**l
+                                else:
+                                    seg_rylo += coeffs[i]*(slitx[slitidx])**(j-l)*sylo[slitidx]**l
+                                    seg_ryhi += coeffs[i]*(slitx[slitidx])**(j-l)*syhi[slitidx]**l
+                                i+=1
+                    else:
+                        #Even a linear fit was unusable -- fall back to a substitute surface (or
+                        #an untransformed straight region), same treatment as the "no data to
+                        #fit" case above.
+                        n_slits_not_rectified += 1
+                        applyIndependentSlitletFallback(slitidx, ylo, yhi, sxlo, sxhi, currMask)
+                        seg_rylo = sylo[slitidx]
+                        seg_ryhi = syhi[slitidx]
                     if (seg == 0):
                         rylo[slitidx] = seg_rylo
                         ryhi[slitidx] = seg_ryhi
                     else:
-                        rylo[slitidx] = min(rylo[slitidx], seg_rylo)
-                        ryhi[slitidx] = max(ryhi[slitidx], seg_ryhi)
+                        rylo[slitidx] = min(rylo[slitidx],  seg_rylo)
+                        ryhi[slitidx] = max(ryhi[slitidx],  seg_ryhi)
+
+        if (n_slits_not_rectified > 0):
+            self.reportLine(fdu, "continuum rectification: "+str(n_slits_not_rectified)+" slit/segment(s) of "+str(nslits*max(n_segments, 1))+" left untransformed", status="warn")
+        else:
+            self.reportLine(fdu, "continuum rectification: all "+str(nslits*max(n_segments, 1))+" slit/segment(s) rectified", status="ok")
+        if (n_slits_not_rectified > 0):
+            print("rectifyProcess::calculateMOSContinuaTrans> WARNING: "+str(n_slits_not_rectified)+" slit/segment(s) for "+fdu.getFullId()+" could not be rectified (no data, or fit unusable even at linear order) and were left untransformed.  See errors above.")
+            self._log.writeLog(__name__, str(n_slits_not_rectified)+" slit/segment(s) for "+fdu.getFullId()+" could not be rectified and were left untransformed.", type=fatboyLog.WARNING)
 
         #create fatboySpecCalib and add to calibs dict
         ytrans_name = "ytrans_rect"
@@ -1721,7 +2269,7 @@ class rectifyProcess(fatboyProcess):
 
         #Update slitmask properties to save rylo and ryhi for use later in removing guide star boxes from slitmask
         if ((ytransData != 0).sum() > 0):
-            ytrans_min = floor(ytransData[ytransData != 0].min())
+            ytrans_min = math.floor(float(ytransData[ytransData != 0].min()))
             if (ytrans_min < 0):
                 rylo -= ytrans_min
                 ryhi -= ytrans_min
@@ -1729,7 +2277,7 @@ class rectifyProcess(fatboyProcess):
         calibs['slitmask'].setProperty("ryhi", ryhi)
 
         #Get rid of guide star boxes and any entirely negative slits (shouldn't happen)
-        b = logical_and(slitw < maxSlitWidth, ryhi > 0)
+        b = np.logical_and(slitw < maxSlitWidth, ryhi > 0)
         rylo = rylo[b]
         ryhi = ryhi[b]
         slitx = slitx[b]
@@ -1785,12 +2333,15 @@ class rectifyProcess(fatboyProcess):
     def calculateMOSSkylineTrans(self, fdu, coords, calibs):
         if (isinstance(coords, str) and os.access(coords, os.F_OK)):
             #This is a coord_list filename
-            coord_list = loadtxt(coords)
-            (xin, yin, xout, islit) = (coord_list[:,0], coord_list[:,1], coord_list[:,2], coord_list[:3])
-            if (coord_list.shape[1] > 5):
-                iseg = coord_list[:5]
+            coord_list = np.loadtxt(coords)
+            #islit was coord_list[:3] (missing comma -- sliced rows not the islit column) and
+            #the iseg check used the wrong column/threshold; same bug class as
+            #calculateMOSContinuaTrans's coord_list path -- see rectify audit notes.
+            (xin, yin, xout, islit) = (coord_list[:,0], coord_list[:,1], coord_list[:,2], coord_list[:,3])
+            if (coord_list.shape[1] > 4):
+                iseg = coord_list[:,4]
             else:
-                iseg = zeros(len(islit))
+                iseg = np.zeros(len(islit))
         elif (isinstance(coords, tuple)):
             #This is a tuple returned from traceMOSSkylineRectification
             (xin, yin, xout, islit, iseg) = coords
@@ -1800,15 +2351,16 @@ class rectifyProcess(fatboyProcess):
             return None
 
         #Convert to arrays
-        xin = array(xin)
-        yin = array(yin)
-        xout = array(xout)
-        islit = array(islit)
-        iseg = array(iseg)
+        xin = np.array(xin)
+        yin = np.array(yin)
+        xout = np.array(xout)
+        islit = np.array(islit)
+        iseg = np.array(iseg)
 
         fit_order = int(self.getOption("mos_sky_fit_order", fdu.getTag()))
         maxSlitWidth = float(self.getOption("mos_max_slit_width", fdu.getTag()))
         n_segments = int(self.getOption("n_segments", fdu.getTag()))
+        maxTransformFactor = float(self.getOption("rectify_max_transform_factor", fdu.getTag()))
         useCenterAsZero = False
         if (self.getOption("use_zero_as_center_fitting", fdu.getTag()).lower() == "yes"):
             useCenterAsZero = True
@@ -1822,7 +2374,7 @@ class rectifyProcess(fatboyProcess):
             ysize = fdu.getShape()[1]
 
         if (not calibs['slitmask'].hasProperty("nslits")):
-            calibs['slitmask'].setProperty("nslits", calibs['slitmask'].getData().max())
+            calibs['slitmask'].setProperty("nslits", int(calibs['slitmask'].getData(force_cpu=True).max()))
         nslits = calibs['slitmask'].getProperty("nslits")
         if (calibs['slitmask'].hasProperty("regions")):
             (sylo, syhi, slitx, slitw) = calibs['slitmask'].getProperty("regions")
@@ -1837,9 +2389,9 @@ class rectifyProcess(fatboyProcess):
                 print("rectifyProcess::calculateMOSSkylineTrans> No region file given.  Calculating regions from slitmask...")
                 self._log.writeLog(__name__, "No region file given.  Calculating regions from slitmask...")
                 if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                    cut1d = calibs['slitmask'].getData()[:,xsize//2].astype(float64)
+                    cut1d = calibs['slitmask'].getData()[:,xsize//2].astype(np.float64)
                 elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                    cut1d = calibs['slitmask'].getData()[xsize//2,:].astype(float64)
+                    cut1d = calibs['slitmask'].getData()[xsize//2,:].astype(np.float64)
                 #detect nonzero points in 1-d cut to find regions
                 slitlets = extractNonzeroRegions(cut1d, 10) #min_width = 10
                 if (slitlets is None):
@@ -1850,8 +2402,8 @@ class rectifyProcess(fatboyProcess):
                     return None
                 sylo = slitlets[:,0]
                 syhi = slitlets[:,1]
-                slitx = array([xsize//2]*len(sylo))
-                slitw = array([3]*len(sylo))
+                slitx = np.array([xsize//2]*len(sylo))
+                slitw = np.array([3]*len(sylo))
             else:
                 #Read region file
                 if (regFile.endswith(".reg")):
@@ -1869,7 +2421,7 @@ class rectifyProcess(fatboyProcess):
             calibs['slitmask'].setProperty("regions", (sylo, syhi, slitx, slitw))
 
         #Use GPU to calculuate xind
-        yind = arange(ysize, dtype=float32).reshape(ysize,1)
+        yind = np.arange(ysize, dtype=np.float32).reshape(ysize,1)
         if (self._fdb.getGPUMode()):
             if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
                 xind = calcXin(xsize, ysize)
@@ -1877,15 +2429,77 @@ class rectifyProcess(fatboyProcess):
                 xind = calcYin(ysize, xsize)
         else:
             if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                xind = arange(xsize*ysize, dtype=float32).reshape(ysize,xsize) % xsize
+                xind = np.arange(xsize*ysize, dtype=np.float32).reshape(ysize,xsize) % xsize
             elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                xind = (arange(xsize*ysize).reshape(xsize,ysize) // ysize).astype(float32)
+                xind = (np.arange(xsize*ysize).reshape(xsize,ysize) // ysize).astype(np.float32)
 
         #Use helper method to all ylo, yhi for each slit in each frame
         (ylos, yhis, slitx, slitw) = findRegions(calibs['slitmask'].getData(), nslits, calibs['slitmask'], gpu=self._fdb.getGPUMode(), log=self._log)
 
 
-        xtransData = zeros(calibs['slitmask'].getData().shape, dtype=float32)
+        xtransData = np.zeros(calibs['slitmask'].getData().shape, dtype=np.float32)
+
+        #Substitute-fit fallback for a slit/segment with no traced skylines (or an unusable fit,
+        #see checkFitSanity below) -- same idea and option vocabulary as
+        #independent_slitlets_fallback for continua (identity/pooled_good_slits/
+        #nearest_neighbor_slits), under its own option names since skyline rectification always
+        #fits per-slit (there is no use_slitpos/whole_chip mode here to gate it behind).  See the
+        #rectify audit notes for why this matters: calculateMOSSkylineTrans had no fallback of
+        #any kind before this -- every "no data" slit silently got the untransformed identity.
+        skyFallbackMode = self.getOption("mos_sky_fallback", fdu.getTag()).lower()
+        skyNeighborCount = int(self.getOption("mos_sky_neighbor_count", fdu.getTag()))
+        skyPooledFit = False #tri-state: False = not yet attempted, None = failed, else (coeffs, order)
+        skyNeighborFits = dict() #keyed by slitidx
+        skyCenters = (ylos+yhis)/2.0
+
+        def fitSkyNeighborTransform(slitidx):
+            if (slitidx in skyNeighborFits):
+                return skyNeighborFits[slitidx]
+            candidates = [j for j in range(nslits) if (j != slitidx and slitw[j] <= maxSlitWidth and (islit == j+1).any())]
+            candidates.sort(key=lambda j: abs(skyCenters[j]-skyCenters[slitidx]))
+            nearest = candidates[:skyNeighborCount]
+            fit = None
+            if (len(nearest) > 0):
+                neighborMask = np.zeros(len(xin), dtype=bool)
+                for j in nearest:
+                    neighborMask |= (islit == j+1)
+                fit = self.fitPooledGoodSlitsTransform(xin[neighborMask], yin[neighborMask], xout[neighborMask], fit_order)
+                if (fit is not None):
+                    print("\tSlit "+str(slitidx+1)+": fit skyline surface from "+str(len(nearest))+" nearest slit(s) "+str([j+1 for j in nearest])+" as mos_sky_fallback.")
+                    self._log.writeLog(__name__, "Slit "+str(slitidx+1)+": fit skyline surface from "+str(len(nearest))+" nearest slit(s) "+str([j+1 for j in nearest])+" as mos_sky_fallback.", printCaller=False, tabLevel=1)
+            skyNeighborFits[slitidx] = fit
+            return fit
+
+        def applySkylineFallback(slitidx, ylo, yhi, sxlo, sxhi, currMask):
+            nonlocal skyPooledFit
+            fit = None
+            if (skyFallbackMode == "pooled_good_slits"):
+                if (skyPooledFit is False):
+                    goodMask = np.ones(len(xin), dtype=bool)
+                    for j in range(nslits):
+                        if (slitw[j] > maxSlitWidth):
+                            goodMask &= (islit != (j+1))
+                    skyPooledFit = self.fitPooledGoodSlitsTransform(xin[goodMask], yin[goodMask], xout[goodMask], fit_order)
+                    if (skyPooledFit is not None):
+                        print("\tFit pooled whole_chip-style skyline surface from good slits as mos_sky_fallback.")
+                        self._log.writeLog(__name__, "Fit pooled whole_chip-style skyline surface from good slits as mos_sky_fallback.", printCaller=False, tabLevel=1)
+                fit = skyPooledFit
+            elif (skyFallbackMode == "nearest_neighbor_slits"):
+                fit = fitSkyNeighborTransform(slitidx)
+            if (fit is not None):
+                (pcoeffs, pOrder) = fit
+                if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
+                    xtransData[ylo:yhi+1,sxlo:sxhi][currMask] = surfaceFunction(pcoeffs, xind[ylo:yhi+1,sxlo:sxhi], yind[ylo:yhi+1,:], pOrder)[currMask]
+                else:
+                    xtransData[sxlo:sxhi,ylo:yhi+1][currMask] = surfaceFunction(pcoeffs, xind[sxlo:sxhi,ylo:yhi+1], yind[ylo:yhi+1,0], pOrder)[currMask]
+                return True
+            #Fall back to identity (previous, and still default, behavior)
+            if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
+                xtransData[ylo:yhi+1,sxlo:sxhi][currMask] = xind[ylo:yhi+1,sxlo:sxhi][currMask]
+            else:
+                xtransData[sxlo:sxhi,ylo:yhi+1][currMask] = xind[sxlo:sxhi,ylo:yhi+1][currMask]
+            return False
+        #end applySkylineFallback
 
         for slitidx in range(nslits):
             if (slitw[slitidx] > maxSlitWidth):
@@ -1913,12 +2527,10 @@ class rectifyProcess(fatboyProcess):
                 b = (islit == slitidx+1)*(iseg == seg)
                 if (b.sum() == 0):
                     #No data fit for this slitlet.
-                    print("rectifyProcess::calculateMOSSkylineTrans> Warning: No data found to rectify skylines in "+seg_name+"slitlet "+str(slitidx+1)+"!  This slitlet will not be rectified!")
-                    self._log.writeLog(__name__, "No data found to rectify skylines in "+seg_name+"slitlet "+str(slitidx+1)+"!  This slitlet will not be rectified!", type=fatboyLog.WARNING)
-                    if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                        xtransData[ylo:yhi+1,sxlo:sxhi][currMask] = xind[ylo:yhi+1,sxlo:sxhi][currMask]
-                    elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                        xtransData[sxlo:sxhi,ylo:yhi+1][currMask] = xind[sxlo:sxhi,ylo:yhi+1][currMask]
+                    usedFallback = applySkylineFallback(slitidx, ylo, yhi, sxlo, sxhi, currMask)
+                    msg = "No data found to rectify skylines in "+seg_name+"slitlet "+str(slitidx+1)+"!  "+("Used "+skyFallbackMode+" fallback." if usedFallback else "This slitlet will not be rectified!")
+                    print("rectifyProcess::calculateMOSSkylineTrans> Warning: "+msg)
+                    self._log.writeLog(__name__, msg, type=fatboyLog.WARNING)
                     continue
 
                 slitxin = xin[b]
@@ -1934,7 +2546,7 @@ class rectifyProcess(fatboyProcess):
                 terms = 0
                 for j in range(fit_order+2):
                     terms+=j
-                p = zeros(terms)
+                p = np.zeros(terms)
                 #Initial guess is f(x_in, y_in) = x_in
                 p[1] = 1
                 try:
@@ -1960,10 +2572,10 @@ class rectifyProcess(fatboyProcess):
                 sigThresh = 2
                 niter = 0
                 norig = len(slitxout)
-                bad = where(abs(xresid-residmean)/residstddev > sigThresh)
+                bad = np.where(np.abs(xresid-residmean)/residstddev > sigThresh)
                 while (len(bad[0]) > 0):
                     niter += 1
-                    good = (abs(xresid-residmean)/residstddev <= sigThresh)
+                    good = (np.abs(xresid-residmean)/residstddev <= sigThresh)
                     slitxin = slitxin[good]
                     slityin = slityin[good]
                     slitxout = slitxout[good]
@@ -1985,7 +2597,7 @@ class rectifyProcess(fatboyProcess):
                     if (niter > 2):
                         #Gradually increase sigma threshold
                         sigThresh += 0.2
-                    bad = where(abs(xresid-residmean)/residstddev > sigThresh)
+                    bad = np.where(np.abs(xresid-residmean)/residstddev > sigThresh)
                 print("\t\tAfter "+str(niter)+" passes, kept "+str(len(slitxout))+" of "+str(norig)+" datapoints.  Fit: "+formatList(lsq[0]))
                 print("\t\tData - fit mean: "+formatNum(residmean)+"\tsigma: "+formatNum(residstddev))
                 self._log.writeLog(__name__, "After "+str(niter)+" passes, kept "+str(len(slitxout))+" of "+str(norig)+" datapoints.  Fit: "+formatList(lsq[0]), printCaller=False, tabLevel=2)
@@ -1994,17 +2606,27 @@ class rectifyProcess(fatboyProcess):
                 #f.write(str(slitidx+1)+'\t'+str(seg)+'\t'+str(fit_order)+'\t'+str(len(slitxout))+'\t'+str(norig)+'\t'+str(residstddev)+'\n')
                 #f.close()
 
-                if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                    if (useCenterAsZero):
-                        xtransData[ylo:yhi+1,sxlo:sxhi][currMask] = surfaceFunction(coeffs, xind[ylo:yhi+1,sxlo:sxhi], yind[ylo:yhi+1,:]-y0, fit_order)[currMask]
+                #evalTrans returns the actual transform values that will be written to
+                #xtransData for this slit/segment, for the sanity check below -- same
+                #maxTransformFactor guard against a runaway high-order fit that
+                #calculateMOSContinuaTrans already has, which this function had never had.
+                def evalTrans(cf, ordr):
+                    if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
+                        yarg = (yind[ylo:yhi+1,:]-y0) if useCenterAsZero else yind[ylo:yhi+1,:]
+                        return surfaceFunction(cf, xind[ylo:yhi+1,sxlo:sxhi], yarg, ordr)[currMask]
                     else:
-                        xtransData[ylo:yhi+1,sxlo:sxhi][currMask] = surfaceFunction(coeffs, xind[ylo:yhi+1,sxlo:sxhi], yind[ylo:yhi+1,:], fit_order)[currMask]
-                elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                    #yind is yshape x 1 array
-                    if (useCenterAsZero):
-                        xtransData[sxlo:sxhi,ylo:yhi+1][currMask] = surfaceFunction(coeffs, xind[sxlo:sxhi,ylo:yhi+1], yind[ylo:yhi+1,0]-y0, fit_order)[currMask]
+                        yarg = (yind[ylo:yhi+1,0]-y0) if useCenterAsZero else yind[ylo:yhi+1,0]
+                        return surfaceFunction(cf, xind[sxlo:sxhi,ylo:yhi+1], yarg, ordr)[currMask]
+                (coeffs, segFitOrder, fitOk) = self.checkFitSanity(coeffs, fit_order, slitxin, slityin, slitxout, evalTrans, maxTransformFactor*xsize, seg_name+"Slit "+str(slitidx+1)+" skyline")
+                if (fitOk):
+                    transVals = evalTrans(coeffs, segFitOrder)
+                    if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
+                        xtransData[ylo:yhi+1,sxlo:sxhi][currMask] = transVals
                     else:
-                        xtransData[sxlo:sxhi,ylo:yhi+1][currMask] = surfaceFunction(coeffs, xind[sxlo:sxhi,ylo:yhi+1], yind[ylo:yhi+1,0], fit_order)[currMask]
+                        xtransData[sxlo:sxhi,ylo:yhi+1][currMask] = transVals
+                else:
+                    #Even a linear fit was unusable -- same fallback treatment as "no data".
+                    applySkylineFallback(slitidx, ylo, yhi, sxlo, sxhi, currMask)
 
         #create fatboySpecCalib and add to calibs dict
         xtrans_name = "xtrans_rect"
@@ -2036,6 +2658,85 @@ class rectifyProcess(fatboyProcess):
     #end calculateMOSSkylineTrans
 
     #Calculate MOS rectification transformation
+    #For the global continuum fits (whole_chip, use_slitpos): are the traced continua numerous and
+    #spread out enough in the cross-dispersion direction to constrain the fit?  e.g. a telluric
+    #standard with one usable continuum fits y_out = ~2*y and squashes the chip to half height.
+    def continuaConstrainGlobalFit(self, fdu, coords, mosMode, calibs):
+        if (mosMode not in ["whole_chip", "use_slitpos"] or not isinstance(coords, tuple)):
+            return True
+        minContinua = int(self.getOption("mos_min_continua_global_fit", fdu.getTag()))
+        if (minContinua <= 0):
+            return True
+        yin = np.asarray(coords[1])
+        yout = np.asarray(coords[2])
+        ncont = len(np.unique(np.round(yout)))
+        if (len(yin) > 0):
+            yspan = float(yin.max()-yin.min())
+        else:
+            yspan = 0.
+        smData = calibs['slitmask'].getData(force_cpu=True)
+        if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
+            rows = np.where(smData.max(1) > 0)[0]
+        else:
+            rows = np.where(smData.max(0) > 0)[0]
+        slitExtent = float(rows.max()-rows.min()) if len(rows) > 0 else 0.
+        if (ncont >= minContinua and yspan >= 0.25*slitExtent):
+            return True
+        print("rectifyProcess::continuaConstrainGlobalFit> WARNING: Only "+str(ncont)+" continua spanning "+formatNum(yspan)+" of "+formatNum(slitExtent)+" pixels traced for "+fdu.getFullId()+" - too few to constrain a "+mosMode+" fit (need mos_min_continua_global_fit = "+str(minContinua)+" spanning at least 25% of the slitlets).")
+        self._log.writeLog(__name__, "Only "+str(ncont)+" continua spanning "+formatNum(yspan)+" of "+formatNum(slitExtent)+" pixels traced for "+fdu.getFullId()+" - too few to constrain a "+mosMode+" fit (need mos_min_continua_global_fit = "+str(minContinua)+" spanning at least 25% of the slitlets).", type=fatboyLog.WARNING)
+        return False
+    #end continuaConstrainGlobalFit
+
+    #Find a continuum transform already calculated for another object with the same mask (same
+    #slitmask source and frame shape), e.g. the science mask when rectifying its telluric standard.
+    def findOtherContinuumTransform(self, fdu, calibs):
+        obstype = "ytrans_rect"
+        if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
+            obstype = "xtrans_rect"
+        properties = dict()
+        properties['specmode'] = fdu.getProperty("specmode")
+        properties['dispersion'] = fdu.getProperty("dispersion")
+        trans = self._fdb.getMasterCalib(filter=fdu.filter, obstype=obstype, section=fdu.section, shape=fdu.getShape(), properties=properties, tag=fdu.getTag())
+        if (trans is not None):
+            print("rectifyProcess::findOtherContinuumTransform> WARNING: Using continuum transformation "+trans.getFullId()+" from another object with the same mask for "+fdu.getFullId()+".")
+            self._log.writeLog(__name__, "Using continuum transformation "+trans.getFullId()+" from another object with the same mask for "+fdu.getFullId()+".", type=fatboyLog.WARNING)
+        else:
+            print("rectifyProcess::findOtherContinuumTransform> ERROR: No continuum transformation from another object available for "+fdu.getFullId()+".  Fitting anyway - the cross-dispersion scale may be wrong!")
+            self._log.writeLog(__name__, "No continuum transformation from another object available for "+fdu.getFullId()+".  Fitting anyway - the cross-dispersion scale may be wrong!", type=fatboyLog.ERROR)
+        return trans
+    #end findOtherContinuumTransform
+
+    def findContinuaFramesTransform(self, fdu, obstype, calibs):
+        """mos_continua_frames_reuse = yes: find a continuum transformation already traced for another object on the same
+        mos_continua_frames and the same slitmask.  The trace would be identical, so the frames are traced once per run
+        instead of once per object (EXPERT: 22 minutes instead of 45 on one night).
+
+        Looks up a master calibration of this transform type tagged with calibs['continua_frames_key'] and the full id
+        of calibs['slitmask'].
+
+        Args:
+            fdu: frame being rectified.  obstype: 'ytrans_rect' (horizontal dispersion) or 'xtrans_rect' (vertical);
+            any other type returns None.  calibs: calibration dict.
+        Returns:
+            the calibration or None if there is none (or the key/slitmask are missing).
+        """
+        contName = "ytrans_rect"
+        if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
+            contName = "xtrans_rect"
+        if (obstype != contName or not 'continua_frames_key' in calibs or not 'slitmask' in calibs):
+            return None
+        properties = dict()
+        properties['specmode'] = fdu.getProperty("specmode")
+        properties['dispersion'] = fdu.getProperty("dispersion")
+        properties['continua_frames_key'] = calibs['continua_frames_key']
+        properties['continua_frames_slitmask'] = calibs['slitmask'].getFullId()
+        trans = self._fdb.getMasterCalib(filter=fdu.filter, obstype=obstype, section=fdu.section, shape=fdu.getShape(), properties=properties, tag=fdu.getTag())
+        if (trans is not None):
+            print("rectifyProcess::findContinuaFramesTransform> Reusing continuum transformation "+trans.getFullId()+" traced on the same mos_continua_frames for "+fdu.getFullId()+".")
+            self._log.writeLog(__name__, "Reusing continuum transformation "+trans.getFullId()+" traced on the same mos_continua_frames for "+fdu.getFullId()+".")
+        return trans
+    #end findContinuaFramesTransform
+
     #Adds 'xtrans_rect' and 'ytrans_rect' to calibs and returns calibs
     def calcMOSRectification(self, fdu, rctfdus, skyFDU, calibs):
         mosMode = self.getOption("mos_mode", fdu.getTag())
@@ -2080,10 +2781,29 @@ class rectifyProcess(fatboyProcess):
             else:
                 #Use data frames themselves to trace out continua
                 coords = self.traceMOSContinuaRectification(fdu, rctfdus, mosMode, calibs)
+            #A global fit needs continua spread across the chip to constrain its cross-dispersion
+            #terms.  Reuse another object's transform for the same mask if this one can't.
+            prevTrans = None
+            if (not self.continuaConstrainGlobalFit(fdu, coords, mosMode, calibs)):
+                prevTrans = self.findOtherContinuumTransform(fdu, calibs)
             if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                calibs['ytrans_rect'] = self.calculateMOSContinuaTrans(fdu, coords, mosMode, calibs)
+                if (prevTrans is not None):
+                    calibs['ytrans_rect'] = prevTrans
+                else:
+                    calibs['ytrans_rect'] = self.calculateMOSContinuaTrans(fdu, coords, mosMode, calibs)
             else:
-                calibs['xtrans_rect'] = self.calculateMOSContinuaTrans(fdu, coords, mosMode, calibs)
+                if (prevTrans is not None):
+                    calibs['xtrans_rect'] = prevTrans
+                else:
+                    calibs['xtrans_rect'] = self.calculateMOSContinuaTrans(fdu, coords, mosMode, calibs)
+            if (prevTrans is None and 'continua_frames_key' in calibs):
+                #Traced on frames given in the XML: let other objects with the same frames and slitmask reuse it
+                contName = "ytrans_rect"
+                if (fdu.dispersion == fdu.DISPERSION_VERTICAL):
+                    contName = "xtrans_rect"
+                if (calibs[contName] is not None):
+                    calibs[contName].setProperty("continua_frames_key", calibs['continua_frames_key'])
+                    calibs[contName].setProperty("continua_frames_slitmask", calibs['slitmask'].getFullId())
         else:
             print("rectifyProcess::calcMOSRectification> Skipping continua rectification...")
             self._log.writeLog(__name__, "Skipping continua rectification...")
@@ -2093,7 +2813,7 @@ class rectifyProcess(fatboyProcess):
                 if (self._fdb.getGPUMode()):
                     ytransData = calcYin(xsize, ysize)
                 else:
-                    ytransData = (arange(xsize*ysize).reshape(ysize,xsize) // xsize).astype(float32)
+                    ytransData = (np.arange(xsize*ysize).reshape(ysize,xsize) // xsize).astype(np.float32)
                 ytrans_rect = fatboySpecCalib(self._pname, "ytrans_rect", fdu, data=ytransData, tagname=fdu._id, log=self._log)
                 ytrans_rect.setProperty("specmode", fdu.getProperty("specmode"))
                 ytrans_rect.setProperty("dispersion", fdu.getProperty("dispersion"))
@@ -2103,7 +2823,7 @@ class rectifyProcess(fatboyProcess):
                 if (self._fdb.getGPUMode()):
                     xtransData = calcXin(xsize, ysize)
                 else:
-                    xtransData = arange(xsize*ysize, dtype=float32).reshape(ysize,xsize) % xsize
+                    xtransData = np.arange(xsize*ysize, dtype=np.float32).reshape(ysize,xsize) % xsize
                 xtrans_rect = fatboySpecCalib(self._pname, "xtrans_rect", fdu, data=xtransData, tagname=fdu._id, log=self._log)
                 xtrans_rect.setProperty("specmode", fdu.getProperty("specmode"))
                 xtrans_rect.setProperty("dispersion", fdu.getProperty("dispersion"))
@@ -2136,7 +2856,7 @@ class rectifyProcess(fatboyProcess):
                 if (self._fdb.getGPUMode()):
                     xtransData = calcXin(xsize, ysize)
                 else:
-                    xtransData = arange(xsize*ysize, dtype=float32).reshape(ysize,xsize) % xsize
+                    xtransData = np.arange(xsize*ysize, dtype=np.float32).reshape(ysize,xsize) % xsize
                 xtrans_rect = fatboySpecCalib(self._pname, "xtrans_rect", fdu, data=xtransData, tagname=fdu._id, log=self._log)
                 xtrans_rect.setProperty("specmode", fdu.getProperty("specmode"))
                 xtrans_rect.setProperty("dispersion", fdu.getProperty("dispersion"))
@@ -2146,7 +2866,7 @@ class rectifyProcess(fatboyProcess):
                 if (self._fdb.getGPUMode()):
                     ytransData = calcYin(xsize, ysize)
                 else:
-                    ytransData = (arange(xsize*ysize).reshape(ysize,xsize) // xsize).astype(float32)
+                    ytransData = (np.arange(xsize*ysize).reshape(ysize,xsize) // xsize).astype(np.float32)
                 ytrans_rect = fatboySpecCalib(self._pname, "ytrans_rect", fdu, data=ytransData, tagname=fdu._id, log=self._log)
                 ytrans_rect.setProperty("specmode", fdu.getProperty("specmode"))
                 ytrans_rect.setProperty("dispersion", fdu.getProperty("dispersion"))
@@ -2192,6 +2912,7 @@ class rectifyProcess(fatboyProcess):
             calibs = dict()
             headerVals = dict()
             headerVals['grism_keyword'] = fdu.grism
+            fdu.addMaskMatch(headerVals)
             properties = dict()
             properties['specmode'] = fdu.getProperty("specmode")
             properties['dispersion'] = fdu.getProperty("dispersion")
@@ -2244,24 +2965,20 @@ class rectifyProcess(fatboyProcess):
                     calibs['masterLamp'].setProperty("rectified", True)
 
             #Check for slitmask frames to update from disk too
-            if ('slitmask' in calibs and not calibs['slitmask'].hasProperty("rectified")):
-                #Check if output exists
-                rctfile = "rectified/rct_"+calibs['slitmask'].getFullId()
-                #This will append new slitmask
-                if (self.checkOutputExists(calibs['slitmask'], rctfile)):
-                    #Now get new slitmask with correct shape
-                    calibs['slitmask'] = fdu.getSlitmask(pname=None, properties=properties, headerVals=headerVals)
-                    #output file already exists and overwrite = no.  Update data from disk and set "rectified" = True
-                    calibs['slitmask'].setProperty("rectified", True)
+            if ('slitmask' in calibs and self.slitmaskNeedsRectifying(calibs['slitmask'], fdu)):
+                #Check if this object's rectified slitmask exists on disk
+                rctSlitmask = self.loadRectifiedSlitmask(calibs['slitmask'], fdu)
+                if (rctSlitmask is not None):
+                    calibs['slitmask'] = rctSlitmask
                     #Update nslits property
-                    nslits = calibs['slitmask'].getData().max()
+                    nslits = int(calibs['slitmask'].getData(force_cpu=True).max())
                     calibs['slitmask'].setProperty("nslits", nslits)
                     #Update regions
                     if (calibs['slitmask'].hasProperty("regions")):
                         (sylo, syhi, slitx, slitw) = calibs['slitmask'].getProperty("regions")
                         #Get rid of guide star boxes and any entirely negative slits (shouldn't happen)
                         maxSlitWidth = float(self.getOption("mos_max_slit_width", fdu.getTag()))
-                        b = logical_and(slitw < maxSlitWidth, syhi > 0)
+                        b = np.logical_and(slitw < maxSlitWidth, syhi > 0)
                         sylo = sylo[b]
                         syhi = syhi[b]
                         slitx = slitx[b]
@@ -2310,6 +3027,49 @@ class rectifyProcess(fatboyProcess):
         fdu._header.add_history('Rectified')
         return True
     #end execute
+
+    #A slitmask traced from a master flat is shared by every object that uses that flat, but
+    #each object has its own rectification transform, so it is rectified separately per object.
+    #The source slitmask records which objects it has been rectified for; each rectified copy is
+    #tagged for its object (so other objects never pick it up) and named after it.
+    def slitmaskNeedsRectifying(self, slitmask, fdu):
+        if (slitmask.hasProperty("rectified")):
+            #Already a rectified copy
+            return False
+        if (slitmask.hasProperty("rectified_for") and fdu._id in slitmask.getProperty("rectified_for")):
+            return False
+        return True
+    #end slitmaskNeedsRectifying
+
+    def markSlitmaskRectified(self, slitmask, fdu):
+        if (slitmask.hasProperty("rectified_for")):
+            slitmask.getProperty("rectified_for").append(fdu._id)
+        else:
+            slitmask.setProperty("rectified_for", [fdu._id])
+    #end markSlitmaskRectified
+
+    def rectifiedSlitmaskName(self, slitmask, fdu):
+        return slitmask._id+"_"+fdu._id
+    #end rectifiedSlitmaskName
+
+    #Load this object's rectified slitmask from disk if it exists and overwrite_files = no.
+    #Returns the new tagged slitmask, or None.
+    def loadRectifiedSlitmask(self, slitmask, fdu):
+        outdir = str(self._fdb.getParam("outputdir", fdu.getTag()))
+        rctfile = outdir+"/rectified/rct_"+self.rectifiedSlitmaskName(slitmask, fdu)+".fits"
+        if (not os.access(rctfile, os.F_OK) or self._fdb.getParam('overwrite_files', fdu.getTag()).lower() != "no"):
+            return None
+        image = pyfits.open(rctfile)
+        data = image[slitmask._mef].data
+        if (not data.dtype.isnative):
+            data = data.byteswap()
+            data = data.view(data.dtype.newbyteorder('<'))
+        image.close()
+        rctSlitmask = self._fdb.addNewSlitmask(slitmask, data, self._pname, tagname=self.rectifiedSlitmaskName(slitmask, fdu), objectTag=fdu._id)
+        rctSlitmask.setProperty("rectified", True)
+        self.markSlitmaskRectified(slitmask, fdu)
+        return rctSlitmask
+    #end loadRectifiedSlitmask
 
     ## OVERRIDE getCalibs
     def getCalibs(self, fdu, prevProc = None):
@@ -2392,12 +3152,16 @@ class rectifyProcess(fatboyProcess):
                     frameFDUs.append(fatboySpecCalib(self._pname, "rectification_frame", fdu, filename=frame, log=self._log))
             if (len(frameFDUs) > 0):
                 calibs['mos_continua_frames'] = frameFDUs
+                if (self.getOption("mos_continua_frames_reuse", fdu.getTag()).lower() == "yes"):
+                    #Same frames (and same slitmask, checked below) = same trace: key to find it again
+                    calibs['continua_frames_key'] = ",".join(sorted([os.path.abspath(f) for f in frameList if os.access(f, os.F_OK)]))
 
         #Find master clean sky and master arclamp associated with this object
         #Do this once in getCalibs rather than having to get them again in
         #rectifyLongslit and rectifyMOS
         headerVals = dict()
         headerVals['grism_keyword'] = fdu.grism
+        fdu.addMaskMatch(headerVals)
         properties = dict()
         properties['specmode'] = fdu.getProperty("specmode")
         properties['dispersion'] = fdu.getProperty("dispersion")
@@ -2521,6 +3285,9 @@ class rectifyProcess(fatboyProcess):
                         xtrans_rect.setProperty("dispersion", fdu.getProperty("dispersion"))
                         self._fdb.appendCalib(xtrans_rect)
                         calibs['xtrans_rect'] = xtrans_rect
+                    else:
+                        #4) Look for a continuum transformation already traced on the same mos_continua_frames for another object
+                        calibs['xtrans_rect'] = self.findContinuaFramesTransform(fdu, "xtrans_rect", calibs)
 
             #Is y-transformation passed as calib?
             #1) Look for FDU property ytrans_rect
@@ -2543,6 +3310,9 @@ class rectifyProcess(fatboyProcess):
                         ytrans_rect.setProperty("dispersion", fdu.getProperty("dispersion"))
                         self._fdb.appendCalib(ytrans_rect)
                         calibs['ytrans_rect'] = ytrans_rect
+                    else:
+                        #4) Look for a continuum transformation already traced on the same mos_continua_frames for another object
+                        calibs['ytrans_rect'] = self.findContinuaFramesTransform(fdu, "ytrans_rect", calibs)
 
             #If xcoeffs and ycoeffs exist, return them here
             if (calibs['xtrans_rect'] is not None and calibs['ytrans_rect'] is not None):
@@ -2709,7 +3479,7 @@ class rectifyProcess(fatboyProcess):
                 (cleanData, header, point_expmap, point_pixmap) = drihizzle_method(fdu, None, None, inmask=crMask, weight='exptime', kernel="point", dropsize=0.01, geomDist=calibs['rect_coeffs'], inunits='counts', outunits='counts', log=self._log, mode=gpu_drihizzle.MODE_FDU_TAG, dataTag="cleanFrame")
                 #Next use turbo
                 (turbo_data, header, turbo_expmap, turbo_pixmap) = drihizzle_method(fdu, None, None, inmask=crMask, weight='exptime', kernel="turbo", dropsize=1, geomDist=calibs['rect_coeffs'], inunits='counts', outunits='counts', log=self._log, mode=gpu_drihizzle.MODE_FDU_TAG, dataTag="cleanFrame")
-                #Next scale any output pixel where more than one input pixel contributed
+                #Next scale any output pixel np.where more than one input pixel contributed
                 #And replace any output pixel with 0 contribution with turbo value
                 b = (cleanData == 0)*(turbo_expmap != 0)*(turbo_data != 0)
                 nonzeroPoints = turbo_expmap != 0
@@ -2736,13 +3506,13 @@ class rectifyProcess(fatboyProcess):
                 b = point_expmap == 0
                 nmData = medReplace2d(nmData, b, 3)
                 #Update "noisemap" data tag
-                fdu.tagDataAs("noisemap", data=sqrt(nmData))
+                fdu.tagDataAs("noisemap", data=np.sqrt(nmData))
 
             #First use point to drizzle
             (point_data, header, point_expmap, point_pixmap) = drihizzle_method(fdu, None, None, inmask=crMask, weight='exptime', kernel="point", dropsize=0.01, geomDist=calibs['rect_coeffs'], inunits='counts', outunits='counts', log=self._log, mode=gpu_drihizzle.MODE_FDU)
             #Next use turbo
             (turbo_data, header, turbo_expmap, turbo_pixmap) = drihizzle_method(fdu, None, None, inmask=crMask, weight='exptime', kernel="turbo", dropsize=1, geomDist=calibs['rect_coeffs'], inunits='counts', outunits='counts', log=self._log, mode=gpu_drihizzle.MODE_FDU)
-            #Next scale any output pixel where more than one input pixel contributed
+            #Next scale any output pixel np.where more than one input pixel contributed
             #And replace any output pixel with 0 contribution with turbo value
             b = (point_data == 0)*(turbo_expmap != 0)*(turbo_data != 0)
             nonzeroPoints = turbo_expmap != 0
@@ -2753,7 +3523,7 @@ class rectifyProcess(fatboyProcess):
             scale[scale < 0] = 0
 
             #Compute difference image
-            diffImage = zeros(point_data.shape)
+            diffImage = np.zeros(point_data.shape)
             diffImage[b] = turbo_data[b]*scale[b] - point_data[b]
             point_data[b] = turbo_data[b]*scale[b]
             point_expmap[b] = fdu.exptime
@@ -2765,7 +3535,7 @@ class rectifyProcess(fatboyProcess):
             fdu.writeTo(diffFile, tag="diffImage")
             fdu.removeProperty("diffImage")
 
-            #Still zeros around edges
+            #Still np.zeros around edges
             b = point_expmap != 0
             #Adjust expmap for double contributions
             point_expmap[b] *= fdu.exptime/point_expmap[b]
@@ -2792,7 +3562,7 @@ class rectifyProcess(fatboyProcess):
                 fdu.tagDataAs("noisemap", nmData)
                 (nmData, header, expmap, pixmap) = drihizzle_method(fdu, None, None, inmask=crMask, weight='exptime', kernel=drihizzleKernel, dropsize=dropsize, geomDist=calibs['rect_coeffs'], inunits='counts', outunits='counts', log=self._log, mode=gpu_drihizzle.MODE_FDU_TAG, dataTag="noisemap")
                 #Update "noisemap" data tag
-                fdu.tagDataAs("noisemap", data=sqrt(nmData))
+                fdu.tagDataAs("noisemap", data=np.sqrt(nmData))
 
                 #Rectify actual data frame
             (data, header, expmap, pixmap) = drihizzle_method(fdu, None, None, inmask=crMask, weight='exptime', kernel=drihizzleKernel, dropsize=dropsize, geomDist=calibs['rect_coeffs'], inunits='counts', outunits='counts', log=self._log, mode=gpu_drihizzle.MODE_FDU)
@@ -2843,20 +3613,21 @@ class rectifyProcess(fatboyProcess):
         if (not self._fdb.getGPUMode()):
             drihizzle_method = drihizzle.drihizzle
 
-        #inmask = 0 in between slitlets
-        crMask = (calibs['xtrans_rect'].getData() != 0)*(calibs['ytrans_rect'].getData() != 0)
+        #inmask = 0 in between slitlets.  Built on the host: the two transforms can come back as one numpy and
+        #one CuPy array depending on which path built each (trace, identity fallback, cached calib)
+        crMask = (calibs['xtrans_rect'].getData(force_cpu=True) != 0)*(calibs['ytrans_rect'].getData(force_cpu=True) != 0)
         #inmask *= fdu.crMask if cosmic ray method = mask
         if (fdu.hasProperty("crmask")):
             crMask *= fdu.getProperty("crmask") #crmask is good pixel mask
 
         #First update slitmask before anything else.  Use "uniform" kernel.
-        if ('slitmask' in calibs and not calibs['slitmask'].hasProperty("rectified")):
+        if ('slitmask' in calibs and self.slitmaskNeedsRectifying(calibs['slitmask'], fdu)):
             slitmask = calibs['slitmask']
             (data, header, expmap, pixmap) = drihizzle_method(slitmask, None, None, inmask=crMask, weight='exptime', kernel="uniform", xtrans=calibs['xtrans_rect'].getData(), ytrans=calibs['ytrans_rect'].getData(), log=self._log, mode=gpu_drihizzle.MODE_FDU)
             #Now update slitmask to remove guide star boxes
 
             if (not slitmask.hasProperty("nslits")):
-                slitmask.setProperty("nslits", slitmask.getData().max())
+                slitmask.setProperty("nslits", int(slitmask.getData(force_cpu=True).max()))
             nslits = slitmask.getProperty("nslits")
             if (slitmask.hasProperty("regions")):
                 (sylo, syhi, slitx, slitw) = slitmask.getProperty("regions")
@@ -2869,7 +3640,7 @@ class rectifyProcess(fatboyProcess):
                 rylo = slitmask.getProperty("rylo")
                 ryhi = slitmask.getProperty("ryhi")
                 #Get rid of guide star boxes and any entirely negative slits (shouldn't happen)
-                b = logical_and(slitw < maxSlitWidth, ryhi > 0)
+                b = np.logical_and(slitw < maxSlitWidth, ryhi > 0)
                 sylo = rylo[b]
                 syhi = ryhi[b]
                 slitx = slitx[b]
@@ -2877,7 +3648,7 @@ class rectifyProcess(fatboyProcess):
             else:
                 #Must be using previous ytrans file.  rylo, ryhi not calculated, use sylo, syhi
                 #Get rid of guide star boxes and any entirely negative slits (shouldn't happen)
-                b = logical_and(slitw < maxSlitWidth, syhi > 0)
+                b = np.logical_and(slitw < maxSlitWidth, syhi > 0)
                 sylo = sylo[b]
                 syhi = syhi[b]
                 slitx = slitx[b]
@@ -2900,7 +3671,8 @@ class rectifyProcess(fatboyProcess):
             #Keep original slitx, slitw -- use temp vars to get return values
             (sylo, syhi, tempx, tempw) = findRegions(data, nslits, slitmask, gpu=self._fdb.getGPUMode(), log=self._log)
 
-            rctSlitmask = self._fdb.addNewSlitmask(slitmask, data, self._pname)
+            #Tag for this object: another object sharing this slitmask has its own transform
+            rctSlitmask = self._fdb.addNewSlitmask(slitmask, data, self._pname, tagname=self.rectifiedSlitmaskName(slitmask, fdu), objectTag=fdu._id)
             #update properties
             rctSlitmask.setProperty("nslits", nslits)
             rctSlitmask.setProperty("regions", (sylo, syhi, slitx, slitw))
@@ -2909,7 +3681,7 @@ class rectifyProcess(fatboyProcess):
             rctSlitmask.updateData(data)
             rctSlitmask.updateHeader(header)
             rctSlitmask.setProperty("rectified", True)
-            slitmask.setProperty("rectified", True)
+            self.markSlitmaskRectified(slitmask, fdu)
             #Write to disk if requested
             if (writeCalibs):
                 rctfile = outdir+"/rectified/rct_"+rctSlitmask.getFullId()
@@ -2967,7 +3739,7 @@ class rectifyProcess(fatboyProcess):
                 (cleanData, header, point_expmap, point_pixmap) = drihizzle_method(fdu, None, None, inmask=crMask, weight='exptime', kernel="point", dropsize=0.01, xtrans=calibs['xtrans_rect'].getData(), ytrans=calibs['ytrans_rect'].getData(), inunits='counts', outunits='counts', log=self._log, mode=gpu_drihizzle.MODE_FDU_TAG, dataTag="cleanFrame")
                 #Next use turbo
                 (turbo_data, header, turbo_expmap, turbo_pixmap) = drihizzle_method(fdu, None, None, inmask=crMask, weight='exptime', kernel="turbo", dropsize=1, xtrans=calibs['xtrans_rect'].getData(), ytrans=calibs['ytrans_rect'].getData(), inunits='counts', outunits='counts', log=self._log, mode=gpu_drihizzle.MODE_FDU_TAG, dataTag="cleanFrame")
-                #Next scale any output pixel where more than one input pixel contributed
+                #Next scale any output pixel np.where more than one input pixel contributed
                 #And replace any output pixel with 0 contribution with turbo value
                 b = (cleanData == 0)*(turbo_expmap != 0)*(turbo_data != 0)
                 nonzeroPoints = turbo_expmap != 0
@@ -2994,13 +3766,13 @@ class rectifyProcess(fatboyProcess):
                 b = point_expmap == 0
                 nmData = medReplace2d(nmData, b, 3)
                 #Update "noisemap" data tag
-                fdu.tagDataAs("noisemap", data=sqrt(nmData))
+                fdu.tagDataAs("noisemap", data=np.sqrt(nmData))
 
             #First use point to drizzle
             (point_data, header, point_expmap, point_pixmap) = drihizzle_method(fdu, None, None, inmask=crMask, weight='exptime', kernel="point", dropsize=0.01, xtrans=calibs['xtrans_rect'].getData(), ytrans=calibs['ytrans_rect'].getData(), inunits='counts', outunits='counts', log=self._log, mode=gpu_drihizzle.MODE_FDU)
             #Next use turbo
             (turbo_data, header, turbo_expmap, turbo_pixmap) = drihizzle_method(fdu, None, None, inmask=crMask, weight='exptime', kernel="turbo", dropsize=1, xtrans=calibs['xtrans_rect'].getData(), ytrans=calibs['ytrans_rect'].getData(), inunits='counts', outunits='counts', log=self._log, mode=gpu_drihizzle.MODE_FDU)
-            #Next scale any output pixel where more than one input pixel contributed
+            #Next scale any output pixel np.where more than one input pixel contributed
             #And replace any output pixel with 0 contribution with turbo value
             b = (point_data == 0)*(turbo_expmap != 0)*(turbo_data != 0)
             nonzeroPoints = turbo_expmap != 0
@@ -3011,7 +3783,7 @@ class rectifyProcess(fatboyProcess):
             scale[scale < 0] = 0
 
             #Compute difference image
-            diffImage = zeros(point_data.shape)
+            diffImage = np.zeros(point_data.shape)
             diffImage[b] = turbo_data[b]*scale[b] - point_data[b]
             point_data[b] = turbo_data[b]*scale[b]
             point_expmap[b] = fdu.exptime
@@ -3023,7 +3795,7 @@ class rectifyProcess(fatboyProcess):
             fdu.writeTo(diffFile, tag="diffImage")
             fdu.removeProperty("diffImage")
 
-            #Still zeros around edges
+            #Still np.zeros around edges
             b = point_expmap != 0
             #Adjust expmap for double contributions
             point_expmap[b] *= fdu.exptime/point_expmap[b]
@@ -3049,7 +3821,7 @@ class rectifyProcess(fatboyProcess):
                 fdu.tagDataAs("noisemap", nmData)
                 (nmData, header, expmap, pixmap) = drihizzle_method(fdu, None, None, inmask=crMask, weight='exptime', kernel=drihizzleKernel, dropsize=dropsize, xtrans=calibs['xtrans_rect'].getData(), ytrans=calibs['ytrans_rect'].getData(), inunits='counts', outunits='counts', log=self._log, mode=gpu_drihizzle.MODE_FDU_TAG, dataTag="noisemap")
                 #Update "noisemap" data tag
-                fdu.tagDataAs("noisemap", data=sqrt(nmData))
+                fdu.tagDataAs("noisemap", data=np.sqrt(nmData))
 
             #Rectify actual data frame
             (data, header, expmap, pixmap) = drihizzle_method(fdu, None, None, inmask=crMask, weight='exptime', kernel=drihizzleKernel, dropsize=dropsize, xtrans=calibs['xtrans_rect'].getData(), ytrans=calibs['ytrans_rect'].getData(), inunits='counts', outunits='counts', log=self._log, mode=gpu_drihizzle.MODE_FDU)
@@ -3083,6 +3855,10 @@ class rectifyProcess(fatboyProcess):
         self._optioninfo.setdefault('drihizzle_kernel', 'turbo | point | point_replace | tophat | gaussian | fastgauss | lanczos')
         self._options.setdefault('fit_order', '2')
         self._optioninfo.setdefault('fit_order', 'Longslit only.  Order of polynomial to use to fit continua.')
+        self._options.setdefault('fit_function', 'polynomial')
+        self._optioninfo.setdefault('fit_function', 'Function used for the phase-3 outlier-rejection curve fit in\ncalcLongslitContinuaRectification and traceMOSContinuaRectification (this fit\'s own\nresult is discarded -- only its residuals decide which traced datapoints are kept --\nso this mainly affects which points survive to the real rectification fit downstream):\npolynomial (default) = single leastsq polynomial fit, as before.\nspline = smoothing B-spline (scipy UnivariateSpline, degree=min(order,5)).  At this\nfunction\'s typical fit_order/mos_fit_order (2-4) a smoothing spline is numerically\nidentical to the polynomial (0 interior knots) -- only useful if you raise the order\nfor a more sharply curved trace.  Falls back to polynomial for too few datapoints.')
+        self._options.setdefault('spline_smoothing', '-1')
+        self._optioninfo.setdefault('spline_smoothing', 'For fit_function=spline only: smoothing factor (scipy UnivariateSpline\'s s).\n-1 (default) = let scipy pick its own default smoothing.  Larger values smooth more;\n0 = interpolate every point exactly (no smoothing at all).')
 
         self._options.setdefault('longslit_continua_frames', None)
         self._optioninfo.setdefault('longslit_continua_frames', 'FITS file or ASCII list of FITS files to use to trace out continua')
@@ -3099,24 +3875,44 @@ class rectifyProcess(fatboyProcess):
 
         self._options.setdefault('mos_continua_frames', None)
         self._optioninfo.setdefault('mos_continua_frames', 'FITS file or ASCII list of FITS files to use to trace out continua')
+        self._options.setdefault('mos_continua_frames_reuse', 'yes')
+        self._optioninfo.setdefault('mos_continua_frames_reuse', 'yes | no.  yes = trace the mos_continua_frames calib once and reuse the\ncontinuum transformation for every other object with the same frames and slitmask.\nno = trace them again for every object (identical result, slower).')
         self._options.setdefault('mos_continuum_boundary_size', 50)
         self._optioninfo.setdefault('mos_continuum_boundary_size', 'MOS only! Step size in pixels for boundary\nat edges to not attempt to trace continua.\nDefault: 50')
         self._options.setdefault('mos_continuum_step_size', 5)
         self._optioninfo.setdefault('mos_continuum_step_size', 'MOS only! Step size in pixels for tracing\n MOS continua within each slitlet.\nDefault: 5')
         self._options.setdefault('mos_double_subtract_continua', 'yes')
         self._optioninfo.setdefault('mos_double_subtract_continua', 'Set to yes if input data has been sky subtracted.\nIt will double subtract data before tracing out continua\tto increase S/N ratio.')
+        self._options.setdefault('mos_faint_floor_pct', '0.02')
+        self._optioninfo.setdefault('mos_faint_floor_pct', 'MOS only! While tracing a continuum, a datapoint whose fitted peak flux is\nbelow this fraction of the brightest point seen so far on this continuum is\nrejected as too faint UNLESS it is still locally significant -- see\nmos_faint_local_sigma.  Default: 0.02 (2%)')
+        self._options.setdefault('mos_faint_local_sigma', '1.0')
+        self._optioninfo.setdefault('mos_faint_local_sigma', 'MOS only! Rescues a datapoint that falls below mos_faint_floor_pct if its\npeak is still this many sigma above its own local background (same test as\nthe standard per-point significance check just above it).  A continuum can\nlegitimately vary in brightness by much more than mos_faint_floor_pct allows\nacross an order (blaze falloff, strong telluric/OH absorption); without this,\nthe trace is lost for good the first time that happens since currY then never\nupdates.  Set very high (e.g. 100) to recover the old fixed-floor-only\nbehavior.  Default: 1.0 (same bar as the local significance test)')
         self._options.setdefault('mos_find_lines_alternate_boxsize', '11')
         self._optioninfo.setdefault('mos_find_lines_alternate_boxsize', 'The boxsize in pixels in the center of the slitlet\nto use to find sky/lamp lines using alternate method.')
         self._options.setdefault('mos_find_lines_alternate_method', 'no')
         self._optioninfo.setdefault('mos_find_lines_alternate_method', 'Use alternate method to find sky/lamp lines in slitlets.\nShould be yes if slits are extremely curved like fire data.')
         self._options.setdefault('mos_fit_order', 2)
         self._optioninfo.setdefault('mos_fit_order', 'MOS only.  Order of polynomial to use to fit continua.')
+        self._options.setdefault('rectify_max_transform_factor', 2.0)
+        self._optioninfo.setdefault('rectify_max_transform_factor', 'If a continuum trace fit extrapolates to transform values\nmore than this many times the image size, retry with a linear\nfit rather than risk a hugely oversized rectified output image.')
+        self._options.setdefault('mos_min_continua_global_fit', '3')
+        self._optioninfo.setdefault('mos_min_continua_global_fit', 'For mos_mode = whole_chip or use_slitpos: minimum number of traced continua, spanning\nat least 25% of the slitlets, needed to fit the continuum transformation.  With fewer (e.g.\na telluric standard with one bright star), reuse the continuum transformation already\ncalculated for another object with the same mask.  0 = always fit.')
         self._options.setdefault('mos_max_slit_width', 10)
         self._optioninfo.setdefault('mos_max_slit_width', 'Anything with a greater width is assumed to be a guide star\nbox and will be blanked out at this stage.')
+        self._options.setdefault('mos_continuum_y_model', 'surface')
+        self._optioninfo.setdefault('mos_continuum_y_model', 'mos_mode = independent_slitlets only.  surface (default) = fit each slitlet\'s continuum transformation with a 2-d polynomial in (x, y).  shift_only = y_out = y_in + g(x) with g a polynomial in x of order mos_fit_order, i.e. the cross-dispersion scale is held at 1.  Use shift_only for a slitlet with a single continuum (e.g. a telluric standard on its own slitmask): all its data lie at one row, so the y terms of the 2-d fit are unconstrained and the fit can invent a scale (a nod pair 16 pixels apart was compressed to 4).')
         self._options.setdefault('mos_mode', 'use_slitpos')
         self._optioninfo.setdefault('mos_mode', 'independent_slitlets | use_slitpos | whole_chip')
+        self._options.setdefault('independent_slitlets_fallback', 'identity')
+        self._optioninfo.setdefault('independent_slitlets_fallback', 'independent_slitlets mode only.  What to do for a slit with\nno continuum (or an unusable fit): identity (leave untransformed, previous\nbehavior), pooled_good_slits (fit one whole_chip-style surface from EVERY other\nslit in this exposure that DOES have usable continuum, and use that instead of\nidentity), or nearest_neighbor_slits (same idea, but pooled from just the\nindependent_slitlets_neighbor_count physically nearest good slits instead of all\nof them -- can track local curvature better than pooling the whole chip when\ncurvature varies a lot across the field, e.g. MIRADAS).  See the rectify audit\nnotes for a leave-one-out comparison of these on real data before changing the\ndefault away from identity for a production run.')
+        self._options.setdefault('independent_slitlets_neighbor_count', '2')
+        self._optioninfo.setdefault('independent_slitlets_neighbor_count', 'independent_slitlets_fallback=nearest_neighbor_slits only.  Number of\nphysically nearest good slits (by cross-dispersion center) to pool together for\nthe substitute fit.')
         self._options.setdefault('mos_sky_fit_order', 2)
         self._optioninfo.setdefault('mos_sky_fit_order', 'MOS only! Fit order for MOS skyline\nrectification within each slitlet')
+        self._options.setdefault('mos_sky_fallback', 'identity')
+        self._optioninfo.setdefault('mos_sky_fallback', 'What to do for a slit/segment with no traced skylines (or an unusable\nfit): identity (leave untransformed, previous behavior -- and still the default),\npooled_good_slits (fit one whole_chip-style surface from every other slit in this\nexposure that DOES have traced skylines) or nearest_neighbor_slits (same idea, but\npooled from just the mos_sky_neighbor_count physically nearest good slits instead\nof all of them). Same vocabulary as independent_slitlets_fallback for continua,\nunder its own name since skyline rectification always fits per-slit -- there is no\nuse_slitpos/whole_chip mode here to gate it behind. See the rectify audit notes.')
+        self._options.setdefault('mos_sky_neighbor_count', '2')
+        self._optioninfo.setdefault('mos_sky_neighbor_count', 'mos_sky_fallback=nearest_neighbor_slits only.  Number of physically\nnearest good slits (by cross-dispersion center) to pool together for the\nsubstitute fit.')
         self._options.setdefault('mos_sky_step_size', 5)
         self._optioninfo.setdefault('mos_sky_step_size', 'MOS only! Step size in pixels for tracing\n MOS skylines within each slitlet')
 
@@ -3185,6 +3981,10 @@ class rectifyProcess(fatboyProcess):
         step = int(self.getOption("mos_continuum_step_size", fdu.getTag()))
         bndry = int(self.getOption("mos_continuum_boundary_size", fdu.getTag()))
         min_gauss_width = float(self.getOption("min_continuum_fwhm", fdu.getTag()))
+        faint_floor_pct = float(self.getOption("mos_faint_floor_pct", fdu.getTag()))
+        faint_local_sigma = float(self.getOption("mos_faint_local_sigma", fdu.getTag()))
+        fit_function = self.getOption("fit_function", fdu.getTag()).lower()
+        spline_smoothing = float(self.getOption("spline_smoothing", fdu.getTag()))
         doDS = True
         if (self.getOption("mos_double_subtract_continua", fdu.getTag()).lower() == "no"):
             doDS = False
@@ -3218,7 +4018,7 @@ class rectifyProcess(fatboyProcess):
         xstride = xsize//n_segments
 
         if (not calibs['slitmask'].hasProperty("nslits")):
-            calibs['slitmask'].setProperty("nslits", calibs['slitmask'].getData().max())
+            calibs['slitmask'].setProperty("nslits", int(calibs['slitmask'].getData(force_cpu=True).max()))
         nslits = calibs['slitmask'].getProperty("nslits")
         if (calibs['slitmask'].hasProperty("regions")):
             (sylo, syhi, slitx, slitw) = calibs['slitmask'].getProperty("regions")
@@ -3233,9 +4033,9 @@ class rectifyProcess(fatboyProcess):
                 print("rectifyProcess::traceMOSContinuaRectification> No region file given.  Calculating regions from slitmask...")
                 self._log.writeLog(__name__, "No region file given.  Calculating regions from slitmask...")
                 if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                    cut1d = calibs['slitmask'].getData()[:,xinit].astype(float64)
+                    cut1d = calibs['slitmask'].getData()[:,xinit].astype(np.float64)
                 elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                    cut1d = calibs['slitmask'].getData()[xinit,:].astype(float64)
+                    cut1d = calibs['slitmask'].getData()[xinit,:].astype(np.float64)
                 #detect nonzero points in 1-d cut to find regions
                 slitlets = extractNonzeroRegions(cut1d, 10) #min_width = 10
                 if (slitlets is None):
@@ -3246,8 +4046,8 @@ class rectifyProcess(fatboyProcess):
                     return None
                 sylo = slitlets[:,0]
                 syhi = slitlets[:,1]
-                slitx = array([xinit]*len(sylo))
-                slitw = array([3]*len(sylo))
+                slitx = np.array([xinit]*len(sylo))
+                slitw = np.array([3]*len(sylo))
             else:
                 #Read region file
                 if (regFile.endswith(".reg")):
@@ -3265,11 +4065,11 @@ class rectifyProcess(fatboyProcess):
             calibs['slitmask'].setProperty("regions", (sylo, syhi, slitx, slitw))
 
         #Use GPU to calculuate xind
-        yind = arange(ysize, dtype=float32).reshape(ysize,1)
+        yind = np.arange(ysize, dtype=np.float32).reshape(ysize,1)
         if (self._fdb.getGPUMode()):
             xind = calcXin(xsize, ysize)
         else:
-            xind = arange(xsize*ysize, dtype=float32).reshape(ysize,xsize) % xsize
+            xind = np.arange(xsize*ysize, dtype=np.float32).reshape(ysize,xsize) % xsize
 
         #Use helper method to all ylo, yhi for each slit in each frame
         (ylos, yhis, slitx, slitw) = findRegions(calibs['slitmask'].getData(), nslits, calibs['slitmask'], gpu=self._fdb.getGPUMode(), log=self._log)
@@ -3280,9 +4080,9 @@ class rectifyProcess(fatboyProcess):
             if (doDS):
                 #Find shift for double subtraction
                 if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                    oned = sum(currFDU.getData(tag="cleanFrame")[:,find_xlo:find_xhi], 1)
+                    oned = np.sum(currFDU.getData(tag="cleanFrame", force_cpu=True)[:,find_xlo:find_xhi], 1)
                 elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                    oned = sum(currFDU.getData(tag="cleanFrame")[find_xlo:find_xhi,:], 0)
+                    oned = np.sum(currFDU.getData(tag="cleanFrame", force_cpu=True)[find_xlo:find_xhi,:], 0)
 
                 #Loop over slitlets
                 for slitidx in range(nslits):
@@ -3301,8 +4101,8 @@ class rectifyProcess(fatboyProcess):
                 #Mask out negative datapoints and cross correlate to find double subtract shift
                 posCut[posCut < 0] = 0
                 negCut[negCut < 0] = 0
-                ccor = correlate(posCut,negCut,mode='same')
-                mcor = where(ccor == max(ccor))[0]
+                ccor = np.correlate(posCut,negCut,mode='same')
+                mcor = np.where(ccor == np.max(ccor))[0]
                 shift = len(ccor)//2-mcor[0]
                 print("rectifyProcess::traceMOSContinuaRectification> Double subtract shift = "+str(shift)+"; guess was +/-"+str(currFDU.getProperty("double_subtract_guess")))
                 self._log.writeLog(__name__, "Double subtract shift = "+str(shift)+"; guess was +/-"+str(currFDU.getProperty("double_subtract_guess")))
@@ -3322,12 +4122,12 @@ class rectifyProcess(fatboyProcess):
                 #Find the data corresponding to this slit and take 1-d cut
                 if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
                     currMask = calibs['slitmask'].getData()[ylo:yhi+1,find_xlo:find_xhi] == (slitidx+1)
-                    slit = currFDU.getData(tag="cleanFrame")[ylo:yhi+1,find_xlo:find_xhi]*currMask
-                    oned = sum(slit, 1)
+                    slit = currFDU.getData(tag="cleanFrame", force_cpu=True)[ylo:yhi+1,find_xlo:find_xhi]*currMask
+                    oned = np.sum(slit, 1)
                 elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
                     currMask = calibs['slitmask'].getData()[find_xlo:find_xhi,ylo:yhi+1] == (slitidx+1)
-                    slit = currFDU.getData(tag="cleanFrame")[find_xlo:find_xhi,ylo:yhi+1]*currMask
-                    oned = sum(slit, 0)
+                    slit = currFDU.getData(tag="cleanFrame", force_cpu=True)[find_xlo:find_xhi,ylo:yhi+1]*currMask
+                    oned = np.sum(slit, 0)
 
                 if (doDS):
                     #Median filter and mask out negative datapoints
@@ -3337,8 +4137,8 @@ class rectifyProcess(fatboyProcess):
                     negCut[negCut < 0] = 0
 
                     #Find double subtract shift and compare to overall shift found above
-                    ccor = correlate(posCut,negCut,mode='same')
-                    mcor = where(ccor == max(ccor))[0]
+                    ccor = np.correlate(posCut,negCut,mode='same')
+                    mcor = np.where(ccor == np.max(ccor))[0]
                     slitshift = len(ccor)//2-mcor[0]
                     if (abs(slitshift-shift) > 2):
                         #This shift is > 3 pixel away from the shift calculated for the whole image and is likely wrong.
@@ -3347,15 +4147,15 @@ class rectifyProcess(fatboyProcess):
 
                     #Double subtract to bring out continuum more
                     #Use overall shift as its more likely accurate
-                    posOffset = 0-min(0,shift)
-                    negOffset = shift-min(0,shift)
+                    posOffset = 0-min(0, shift)
+                    negOffset = shift-min(0, shift)
                     dsCut = posCut[posOffset:len(posCut)-negOffset] + negCut[negOffset:len(posCut)-posOffset]
-                    #Mask zeros as small positive number so they don't get flagged as bad pixels
+                    #Mask np.zeros as small positive number so they don't get flagged as bad pixels
                     dsCut[dsCut < 0] = 1.e-6
                 else:
-                    #Do not double subtract, just median filter and mask out zeros
+                    #Do not double subtract, just median filter and mask out np.zeros
                     dsCut = medianfilterCPU(oned)
-                    #Mask zeros as small positive number so they don't get flagged as bad pixels
+                    #Mask np.zeros as small positive number so they don't get flagged as bad pixels
                     dsCut[dsCut < 0] = 1.e-6
                     posOffset = 0
                 continuaList = extractSpectra(dsCut, sigma=thresh, width=4, nspec=maxSpectra)
@@ -3379,12 +4179,12 @@ class rectifyProcess(fatboyProcess):
                         #xinit == -1 => find brightest part of continuum within middle half of chip
                         #Use first kept spectrum for this purpose
                         if (currFDU.dispersion == fdu.DISPERSION_HORIZONTAL):
-                            zcut = mediansmooth1d(sum(currFDU.getData(tag="cleanFrame")[cylo:cyhi+1,:],0), 5)
+                            zcut = mediansmooth1d(np.sum(currFDU.getData(tag="cleanFrame", force_cpu=True)[cylo:cyhi+1,:],0), 5)
                         elif (currFDU.dispersion == fdu.DISPERSION_VERTICAL):
-                            zcut = mediansmooth1d(sum(currFDU.getData(tag="cleanFrame")[:,cylo:cyhi+1], 1), 5)
+                            zcut = mediansmooth1d(np.sum(currFDU.getData(tag="cleanFrame", force_cpu=True)[:,cylo:cyhi+1], 1), 5)
                         xlo = int(zcut.size//4)
                         xhi = int(zcut.size*3//4)
-                        xinit = where(zcut == max(zcut[xlo:xhi]))[0][0]
+                        xinit = np.where(zcut == np.max(zcut[xlo:xhi]))[0][0]
                     #Update fdu property "continua_list"
                     if (not currFDU.hasProperty("continua_list")):
                         currFDU.setProperty("continua_list", [(cylo, cyhi, slitidx, shift)])
@@ -3428,20 +4228,27 @@ class rectifyProcess(fatboyProcess):
             #Lower x vals
             xs += list(range(xstride*(seg+1)-bndry, xstride*seg+bndry, -1*step))
 
-        #Index array used for fitting
-        yind = arange(ysize, dtype=float64)
+        #Index np.array used for fitting
+        yind = np.arange(ysize, dtype=np.float64)
+
+        #Per-datapoint diagnostic stats file, same rejection-code convention as
+        #findSlitlets' stats_<flatid>.txt (see ptlog comment above for the code list).
+        #One row per candidate x-step per continuum: fduid, slitidx, ycen, x, code.
+        statsfile = outdir+"/rectified/stats_"+fdu._id+".txt"
+        statsf = open(statsfile, 'w')
+        statsf.write("#fduid\tslitidx\tycen\tx\tcode\n")
 
         #Loop over FDUs
         for currFDU in rctfdus:
             if (not currFDU.hasProperty("continua_list")):
                 continue
             #Get qa data here
-            qaData = currFDU.getData(tag="cleanFrame").copy()
+            qaData = currFDU.getData(tag="cleanFrame", force_cpu=True).copy()
 
             #Loop over continua_list
             for (cylo, cyhi, slitidx, shift) in currFDU.getProperty("continua_list"):
                 #Create new copy of data here
-                currData = currFDU.getData(tag="cleanFrame").copy()
+                currData = currFDU.getData(tag="cleanFrame", force_cpu=True).copy()
                 if (doDS):
                     #Double subtract
                     negData = -1.0*currData
@@ -3449,8 +4256,8 @@ class rectifyProcess(fatboyProcess):
                     negData[negData < 0] = 0
 
                     #Perform double subtraction
-                    posOffset = 0-min(0,shift)
-                    negOffset = shift-min(0,shift)
+                    posOffset = 0-min(0, shift)
+                    negOffset = shift-min(0, shift)
                     if (currFDU.dispersion == fdu.DISPERSION_HORIZONTAL):
                         currData[posOffset:currData.shape[0]-negOffset,:] += negData[negOffset:currData.shape[0]-posOffset,:]
                     elif (currFDU.dispersion == fdu.DISPERSION_VERTICAL):
@@ -3471,6 +4278,21 @@ class rectifyProcess(fatboyProcess):
                 #xcoords and ycoords contain lists of fit (x,y) points
                 xcoords = []
                 ycoords = []
+                #Per-datapoint diagnostic log: (x, rejection code), written to
+                #stats_<fduid>.txt at the end of this continuum's trace.  Codes: 0=kept,
+                #1=init failed (no data at first point, whole continuum abandoned), 2=no
+                #data at this x (tests 1-3 failed), 3=peak too faint vs first point's peak,
+                #4=peak too far from current Y, 5=gaussian fit raised an exception,
+                #6=leastsq exceeded max function calls, 7=negative total flux, 8=negative
+                #FWHM, 9=FWHM too different from first point's FWHM AND a moment-centroid
+                #rescue (see centroidMoment) also failed or wasn't close enough to currY,
+                #10=kept at a segment boundary (sanity check skipped), 11=kept at the mid/end
+                #discontinuity point, 12=rejected: within 4*step of last kept point but too far
+                #in Y, 13=rejected: too far from the trend line predicted from recent points,
+                #14=kept via the moment-centroid rescue instead of the Gaussian fit's position
+                #(reached the normal accept path, so also passed the trend/sanity check like any
+                #other point -- see the FWHM check above)
+                ptlog = []
                 #peak values of fits are kept and used as rejection criteria later
                 peaks = []
                 initpeak = 0
@@ -3515,19 +4337,19 @@ class rectifyProcess(fatboyProcess):
                             currMask = calibs['slitmask'].getData()[x3:x4,ylos[slitidx]:yhis[slitidx]+1] == (slitidx+1)
                             #oned_seg0 = sum(currData[x3:x4,ylos[slitidx]:yhis[slitidx]+1]*currMask, 0) #1-d cut of curr segment
                             oned_seg0 = gpu_arraymedian(currData[x3:x4,ylos[slitidx]:yhis[slitidx]+1]*currMask, axis="Y") #1-d cut of curr segment
-                        ccor = correlate(oned_seg0, oned_seg1, mode='same')
-                        mcor = where(ccor == max(ccor))[0]
+                        ccor = np.correlate(oned_seg0, oned_seg1, mode='same')
+                        mcor = np.where(ccor == np.max(ccor))[0]
                         seg_shifts.append(len(ccor)//2-mcor[0])
 
                 #Find the data corresponding to this slit and take 1-d cut
                 if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
                     currMask = calibs['slitmask'].getData()[ylo:yhi+1,find_xlo:find_xhi] == (slitidx+1)
-                    slit = currFDU.getData(tag="cleanFrame")[ylo:yhi+1,find_xlo:find_xhi]*currMask
-                    oned = sum(slit, 1)
+                    slit = currFDU.getData(tag="cleanFrame", force_cpu=True)[ylo:yhi+1,find_xlo:find_xhi]*currMask
+                    oned = np.sum(slit, 1)
                 elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
                     currMask = calibs['slitmask'].getData()[find_xlo:find_xhi,ylo:yhi+1] == (slitidx+1)
-                    slit = currFDU.getData(tag="cleanFrame")[find_xlo:find_xhi,ylo:yhi+1]*currMask
-                    oned = sum(slit, 0)
+                    slit = currFDU.getData(tag="cleanFrame", force_cpu=True)[find_xlo:find_xhi,ylo:yhi+1]*currMask
+                    oned = np.sum(slit, 0)
 
                 lastSeg = xinit//xstride #reset lastSeg
                 #Loop over xs every 5 pixels and try to fit Gaussian across continuum
@@ -3543,7 +4365,7 @@ class rectifyProcess(fatboyProcess):
                         lastYs = [ycoords[0]]
                         lastXs = [xcoords[0]]
                     elif (currSeg != lastSeg):
-                        lastIdx = where(abs(array(xcoords)-xs[j]) == min(abs(array(xcoords)-xs[j])))[0][0]
+                        lastIdx = np.where(np.abs(np.array(xcoords)-xs[j]) == np.min(np.abs(np.array(xcoords)-xs[j])))[0][0]
                         currY = ycoords[lastIdx]+seg_shifts[currSeg]
                         lastYs = [ycoords[lastIdx]+seg_shifts[currSeg]]
                         lastXs = [xcoords[lastIdx]]
@@ -3557,10 +4379,10 @@ class rectifyProcess(fatboyProcess):
                         yhi = ysize-1
 
                     if (currFDU.dispersion == fdu.DISPERSION_HORIZONTAL):
-                        outerbox = gpu_arraymedian(currData[max(0, ylo-yboxsize):yhi+yboxsize+1,xs[j]-5:xs[j]+6].copy(), axis="X")
+                        outerbox = gpu_arraymedian(currData[max(0,  ylo-yboxsize):yhi+yboxsize+1,xs[j]-5:xs[j]+6].copy(), axis="X")
                         y = gpu_arraymedian(currData[ylo:yhi+1,xs[j]-5:xs[j]+6].copy(), axis="X")
                     elif (currFDU.dispersion == fdu.DISPERSION_VERTICAL):
-                        outerbox = gpu_arraymedian(currData[xs[j]-5:xs[j]+6,max(0, ylo-yboxsize):yhi+yboxsize+1].copy(), axis="Y")
+                        outerbox = gpu_arraymedian(currData[xs[j]-5:xs[j]+6,max(0,  ylo-yboxsize):yhi+yboxsize+1].copy(), axis="Y")
                         y = gpu_arraymedian(currData[xs[j]-5:xs[j]+6,ylo:yhi+1].copy(), axis="Y")
 
                     #if (j == 0):
@@ -3571,6 +4393,12 @@ class rectifyProcess(fatboyProcess):
                     #Rejection criteria
                     #outerbox = y[max(0,int(ylo-yboxsize)):int(yhi+yboxsize)]
                     noData = False
+                    #Local significance of this box's peak vs its own background, in
+                    #units of the outer box's std dev.  Kept around past this block (not
+                    #just used for test 3) to rescue a real but globally-fainter point
+                    #from the initpeak floor below -- see that check for why.
+                    outerstd = outerbox.std()
+                    localSig = (np.max(smooth1dCPU(y,3,1))-arraymedian(outerbox))/max(outerstd, 1.e-30)
                     #Test 1: mean of inner box must be higher
                     if (y.mean() <= outerbox.mean()):
                         noData = True
@@ -3580,14 +4408,16 @@ class rectifyProcess(fatboyProcess):
                     #Test 3: max value of inner box after 3 pixel smoothing
                     #must be greater than median+1*sigma of outer box
                     #Don't let first point fail this test
-                    if (j != 0 and max(smooth1dCPU(y,3,1)) < arraymedian(outerbox) + outerbox.std()):
+                    if (j != 0 and localSig < 1):
                         noData = True
                     #If first iteration break
                     if (noData and j == 0):
                         #print "ERR1", xs[j], y.mean(), outerbox.mean(), gpu_arraymedian(y), gpu_arraymedian(outerbox), max(smooth1dCPU(y,3,1)), arraymedian(outerbox) + outerbox.std()
+                        ptlog.append((xs[j], 1))
                         break
                     elif (noData):
                         #print "ERR1A", xs[j], y.mean(), outerbox.mean(), gpu_arraymedian(y), gpu_arraymedian(outerbox), max(smooth1dCPU(y,3,1)), arraymedian(outerbox) + outerbox.std()
+                        ptlog.append((xs[j], 2))
                         continue
 
                     ylo -= yboxsize
@@ -3596,10 +4426,16 @@ class rectifyProcess(fatboyProcess):
                         ylo = 0
 
                     if (currFDU.dispersion == fdu.DISPERSION_HORIZONTAL):
-                        y = sum(currData[ylo:yhi+1,xs[j]-5:xs[j]+6], 1, dtype=float64)
+                        y = np.sum(currData[ylo:yhi+1,xs[j]-5:xs[j]+6], 1, dtype=np.float64)
                     elif (currFDU.dispersion == fdu.DISPERSION_VERTICAL):
-                        y = sum(currData[xs[j]-5:xs[j]+6,ylo:yhi+1], 0, dtype=float64)
+                        y = np.sum(currData[xs[j]-5:xs[j]+6,ylo:yhi+1], 0, dtype=np.float64)
                     y[y<0] = 0
+                    #Keep the linear (unsquared) box around for centroidFwhmRescue below --
+                    #squaring sharpens the peak for the Gaussian fit's initial guess/convergence,
+                    #but a flux-weighted moment centroid on the linear data is what actually gets
+                    #used there.
+                    ylin = y
+                    y = y.copy()
                     y*=y
 
                     #if (j == 0):
@@ -3608,18 +4444,29 @@ class rectifyProcess(fatboyProcess):
                     #  plt.show()
 
                     #Initial guesses for Gaussian fit
-                    p = zeros(4, dtype=float64)
-                    p[0] = max(y)
-                    p[1] = (where(y == p[0]))[0][0]+ylo
+                    p = np.zeros(4, dtype=np.float64)
+                    p[0] = np.max(y)
+                    p[1] = (np.where(y == p[0]))[0][0]+ylo
                     p[2] = gaussWidth
                     p[3] = gpu_arraymedian(y.copy())
-                    if (initpeak > 0 and sqrt(p[0]) < 0.02*initpeak):
-                        #peak flux must be >= 2% of highest for any 1-d cut
+                    if (initpeak > 0 and np.sqrt(p[0]) < faint_floor_pct*initpeak and localSig < faint_local_sigma):
+                        #peak flux must be >= faint_floor_pct (default 2%) of the highest peak
+                        #seen anywhere on this continuum's trace so far, UNLESS this point is
+                        #still locally significant (>= faint_local_sigma) against its own
+                        #background.  A continuum's real brightness can vary by much more than
+                        #50x across a MIRADAS order (blaze falloff, strong telluric/OH
+                        #absorption) -- the old fixed global floor discarded those segments
+                        #outright even though they cleared local significance just above (tests
+                        #1-3), losing the trace for good since currY then never updates.  Only
+                        #relaxes the original test (can rescue a point, never reject one the
+                        #original test would have kept) -- see rectify audit notes.
                         #print "ERR2A", xs[j], initpeak, p[0]
+                        ptlog.append((xs[j], 3))
                         continue
                     if (abs(p[1]-currY) > yboxsize):
                         #Highest value is > yboxsize pixels from the previously fit peak.  Throw out this point
                         #print "ERR2", xs[j]
+                        ptlog.append((xs[j], 4))
                         continue
                     #Range of pixels above and below continuum used for calculating std dev of background
                     stdrng = list(range(0,yboxsize+1))+list(range(len(y)-yboxsize,len(y)))
@@ -3631,50 +4478,74 @@ class rectifyProcess(fatboyProcess):
                     try:
                         lsq = leastsq(gaussResiduals, p, args=(yind[ylo:yhi+1], y))
                     except Exception as ex:
+                        ptlog.append((xs[j], 5))
                         continue
 
                     #Error checking results of leastsq call
                     if (lsq[1] == 5):
                         #exceeded max number of calls = ignore
                         #print "ERR4"
+                        ptlog.append((xs[j], 6))
                         continue
                     if (lsq[0][0]+lsq[0][3] < 0):
                         #flux less than zero = ignore
                         #print "ERR5"
+                        ptlog.append((xs[j], 7))
                         continue
                     if (lsq[0][2] < 0 and j != 0):
                         #negative fwhm = ignore unless first datapoint
                         #print "ERR6"
+                        ptlog.append((xs[j], 8))
                         continue
                     if (j == 0):
                         #First datapoint -- update currX, currY, append to all lists
                         currY = lsq[0][1]
                         currX = xs[0]
                         peaks.append(lsq[0][0])
-                        initpeak = sqrt(lsq[0][0])
+                        initpeak = np.sqrt(lsq[0][0])
                         xcoords.append(xs[j])
                         ycoords.append(lsq[0][1])
                         lastXs.append(xs[j])
                         lastYs.append(lsq[0][1])
+                        ptlog.append((xs[j], 0))
                         #update gaussWidth to be actual fit FWHM
                         if (lsq[0][2] < gaussWidth):
                             #1.5 pixel minimum default
                             gaussWidth = max(abs(lsq[0][2]), min_gauss_width)
                     else:
-                        #FWHM is over a factor of 2 different than first fit.  Throw this point out
+                        #FWHM is over a factor of 2 different than first fit.
+                        fitY = lsq[0][1]
+                        rescued = False
                         if (lsq[0][2] > 2*gaussWidth or lsq[0][2] < 0.5*gaussWidth):
                             #print "ERR7", gaussWidth, lsq[0][2]
-                            continue
+                            #A free 4-parameter Gaussian fit on an 11-pixel box is poorly
+                            #constrained at low S/N -- it either locks onto a single noise spike
+                            #(implausibly narrow) or fails to converge on any real peak at all
+                            #(implausibly wide).  Rather than discard the point outright, try a
+                            #flux-weighted moment centroid on the same (already known
+                            #significant, see localSig above) box instead -- see centroidMoment
+                            #and the rectify audit notes for a direct real-data comparison
+                            #motivating this.  Only accept it within the same yboxsize tolerance
+                            #the raw peak-position check above uses; still has to pass the usual
+                            #segment/sanity checks below like any other point, just using this
+                            #moment position instead of the untrustworthy Gaussian fit's.
+                            momentY = self.centroidMoment(ylin, yind[ylo:yhi+1])
+                            if (momentY is None or abs(momentY-currY) > yboxsize):
+                                ptlog.append((xs[j], 9))
+                                continue
+                            fitY = momentY
+                            rescued = True
                         if (lastSeg != currSeg):
                             #update currX, currY, append to all lists
-                            currY = lsq[0][1]
+                            currY = fitY
                             currX = xs[j]
                             peaks.append(lsq[0][0])
                             xcoords.append(xs[j])
-                            ycoords.append(lsq[0][1])
+                            ycoords.append(fitY)
                             lastXs.append(xs[j])
-                            lastYs.append(lsq[0][1])
+                            lastYs.append(fitY)
                             lastSeg = currSeg
+                            ptlog.append((xs[j], 10))
                             continue
                         #Sanity check
                         #Calculate predicted "ref" value of Y based on slope of previous
@@ -3687,9 +4558,9 @@ class rectifyProcess(fatboyProcess):
                         #Compare current y fit value to weighted avg instead of just
                         #previous value.
                         for i in range(len(lastYs)):
-                            wavg += lastYs[i]/sqrt(abs(lastXs[i]-xs[j]))
-                            wavgx += lastXs[i]/sqrt(abs(lastXs[i]-xs[j]))
-                            wavgDivisor += 1./sqrt(abs(lastXs[i]-xs[j]))
+                            wavg += lastYs[i]/math.sqrt(abs(lastXs[i]-xs[j]))
+                            wavgx += lastXs[i]/math.sqrt(abs(lastXs[i]-xs[j]))
+                            wavgDivisor += 1./math.sqrt(abs(lastXs[i]-xs[j]))
                         if (wavgDivisor != 0):
                             wavg = wavg/wavgDivisor
                             wavgx = wavgx/wavgDivisor
@@ -3699,12 +4570,12 @@ class rectifyProcess(fatboyProcess):
                             wavgx = currX
                         #More than 50 pixels in deltaX between weight average of last 10
                         #datapoints and current X
-                        #And not the discontinuity in middle of xs where we jump from end back to center
+                        #And not the discontinuity in middle of xs np.where we jump from end back to center
                         #because abs(xs[j]-xs[j-1]) == step
                         if (abs(xs[j]-xs[j-1]) == step and abs(wavgx-xs[j]) > 50):
                             if (len(lastYs) > 1):
                                 #Fit slope to lastYs
-                                lin = leastsq(linResiduals, [0.,0.], args=(array(lastXs),array(lastYs)))
+                                lin = leastsq(linResiduals, [0.,0.], args=(np.array(lastXs),np.array(lastYs)))
                                 slope = lin[0][1]
                             else:
                                 #Only 1 datapoint, use -0.12 as slope
@@ -3716,7 +4587,7 @@ class rectifyProcess(fatboyProcess):
                         else:
                             if (len(lastYs) > 3):
                                 #Fit slope to lastYs
-                                lin = leastsq(linResiduals, [0.,0.], args=(array(lastXs),array(lastYs)))
+                                lin = leastsq(linResiduals, [0.,0.], args=(np.array(lastXs),np.array(lastYs)))
                                 slope = lin[0][1]
                             else:
                                 #Less than 4 datapoints, use -0.12 as slope
@@ -3726,45 +4597,51 @@ class rectifyProcess(fatboyProcess):
                             refY = wavg+slope*(xs[j]-wavgx)
                             maxerr = max(min(abs(slope*50),2),0.5)
                         #Discontinuity point in xs. Keep if within +/-1.
-                        if (xs[j] == xinit-step and abs(lsq[0][1]-currY) < 1):
+                        if (xs[j] == xinit-step and abs(fitY-currY) < 1):
                             #update currX, currY, append to all lists
-                            currY = lsq[0][1]
+                            currY = fitY
                             currX = xs[j]
                             peaks.append(lsq[0][0])
                             xcoords.append(xs[j])
-                            ycoords.append(lsq[0][1])
+                            ycoords.append(fitY)
                             lastXs.append(xs[j])
-                            lastYs.append(lsq[0][1])
+                            lastYs.append(fitY)
                             lastSeg = currSeg
-                        elif (abs(lsq[0][1] - refY) < maxerr):
+                            ptlog.append((xs[j], 11))
+                        elif (abs(fitY - refY) < maxerr):
                             #Regular datapoint.  Apply sanity check rejection criteria here
                             #Discard if farther than maxerr away from refY
-                            if (abs(xs[j]-currX) < 4*step and maxerr > 1 and abs(lsq[0][1]-currY) > maxerr):
+                            if (abs(xs[j]-currX) < 4*step and maxerr > 1 and abs(fitY-currY) > maxerr):
                                 #Also discard if < 20 pixels in X from last fit datapoint, and deltaY > 1
+                                ptlog.append((xs[j], 12))
                                 continue
                             #update currX, currY, append to all lists
-                            currY = lsq[0][1]
+                            currY = fitY
                             currX = xs[j]
                             peaks.append(lsq[0][0])
                             xcoords.append(xs[j])
-                            ycoords.append(lsq[0][1])
+                            ycoords.append(fitY)
                             lastXs.append(xs[j])
-                            lastYs.append(lsq[0][1])
+                            lastYs.append(fitY)
                             lastSeg = currSeg
+                            ptlog.append((xs[j], 14 if rescued else 0))
                             #keep lastXs and lastYs at 10 elements or less
                             if (len(lastYs) > 10):
                                 lastXs.pop(0)
                                 lastYs.pop(0)
                         else:
                             #More than maxerr away from refY.  Don't save datapoint except for use in lastXs and lastYs
-                            #print "ERR8", lsq[0][1], refY, abs(lsq[0][1] - refY), maxerr
+                            #print "ERR8", fitY, refY, abs(fitY - refY), maxerr
+                            ptlog.append((xs[j], 13))
                             lastXs.append(xs[j])
-                            lastYs.append(lsq[0][1])
+                            lastYs.append(fitY)
                             #keep lastXs and lastYs at 10 elements or less
                             if (len(lastYs) > 10):
                                 lastXs.pop(0)
                                 lastYs.pop(0)
                     #print xs[j], p[1], lsq[0][1], lsq[0][0], lsq[0][2]
+                for (ptx, ptcode) in ptlog:
+                    statsf.write(currFDU.getFullId()+"\t"+str(slitidx+1)+"\t"+str(ycen)+"\t"+str(ptx)+"\t"+str(ptcode)+"\n")
                 print("rectifyProcess::traceMOSContinuaRectification> Continuum centered at "+str(ycen)+" in "+currFDU.getFullId()+": found "+str(len(ycoords))+" datapoints.")
                 self._log.writeLog(__name__, "Continuum centered at "+str(ycen)+" in "+currFDU.getFullId()+": found "+str(len(ycoords))+" datapoints.")
                 #Check coverage fraction
@@ -3780,9 +4657,9 @@ class rectifyProcess(fatboyProcess):
                 #Find outliers > 2.5 sigma in peak values and remove them
                 #First store first value as yout
                 currYout = ycoords[0]
-                peaks = array(peaks)
-                xcoords = array(xcoords)
-                ycoords = array(ycoords)
+                peaks = np.array(peaks)
+                xcoords = np.array(xcoords)
+                ycoords = np.array(ycoords)
                 xc_keep = [] #Create new lists for xcoords and ycoords that will be kept
                 yc_keep = []
                 iseg_keep = [] #And for segment number of those kept datapoints
@@ -3808,21 +4685,35 @@ class rectifyProcess(fatboyProcess):
                         print("\trejecting outliers (phase 2) - kept "+str(len(seg_ycoords))+" datapoints.")
                         self._log.writeLog(__name__, "rejecting outliers (phase 2) - kept "+str(len(seg_ycoords))+" datapoints.", printCaller=False, tabLevel=1)
 
-                    #Fit fit_order order order polynomial to datapoints, Y = f(X)
+                    #Fit fit_order order order polynomial (or spline, see fit_function) to
+                    #datapoints, Y = f(X).  Only used to find and remove phase-3 outliers below
+                    #(the fit result itself is discarded), so this only changes which of the
+                    #already-traced points survive to the real transform fit downstream, not
+                    #the transform itself.
                     #order = 2
                     order = fit_order
-                    p = zeros(order+1, float64)
-                    p[0] = ycoords[0]
-                    try:
-                        lsq = leastsq(polyResiduals, p, args=(seg_xcoords,seg_ycoords,order))
-                    except Exception as ex:
-                        continue
+                    if (fit_function == "spline"):
+                        try:
+                            (_xc, yprime, _coeffs) = self.fitTraceCurve(seg_xcoords, seg_ycoords, order, fit_function, seg_xcoords, spline_smoothing)
+                        except Exception as ex:
+                            continue
+                    else:
+                        #Original polynomial path, unchanged -- kept inline rather than routed
+                        #through fitTraceCurve so the leastsq initial guess (p[0]=ycoords[0],
+                        #note: the *whole* trace's first point, not this segment's) matches
+                        #exactly and this default case stays byte-identical.
+                        p = np.zeros(order+1, np.float64)
+                        p[0] = ycoords[0]
+                        try:
+                            lsq = leastsq(polyResiduals, p, args=(seg_xcoords,seg_ycoords,order))
+                        except Exception as ex:
+                            continue
+                        yprime = polyFunction(lsq[0], seg_xcoords, order)
 
                     #Compute output offsets and residuals from actual datapoints
-                    yprime = polyFunction(lsq[0], seg_xcoords, order)
                     yresid = yprime-seg_ycoords
                     #Remove outliers and refit
-                    b = abs(yresid) < yresid.mean()+2.5*yresid.std()
+                    b = np.abs(yresid) < yresid.mean()+2.5*yresid.std()
                     seg_xcoords = seg_xcoords[b]
                     seg_ycoords = seg_ycoords[b]
                     #Append to keep lists
@@ -3837,8 +4728,8 @@ class rectifyProcess(fatboyProcess):
                         self._log.writeLog(__name__, "rejecting outliers (phase 3). Sigma = "+str(yresid.std())[:5]+". Using "+str(len(seg_ycoords))+" datapoints to fit slitlets.", printCaller=False, tabLevel=1)
 
                 #Copy back over to xcoords, ycoords
-                xcoords = array(xc_keep)
-                ycoords = array(yc_keep)
+                xcoords = np.array(xc_keep)
+                ycoords = np.array(yc_keep)
                 #Check coverage fraction
                 covfrac = len(ycoords)*100.0/len(xs)
                 if (covfrac >= minCovFrac):
@@ -3859,7 +4750,7 @@ class rectifyProcess(fatboyProcess):
                             xval = int(xcoords[i]+.5)
                             for yi in range(yval-1,yval+2):
                                 for xi in range(xval-1,xval+2):
-                                    dist = sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
+                                    dist = np.sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
                                     qaData[yi,xi] = qavalue/((1+dist)**2)
                     elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
                         for i in range(len(xcoords)):
@@ -3867,7 +4758,7 @@ class rectifyProcess(fatboyProcess):
                             xval = int(xcoords[i]+.5)
                             for yi in range(yval-1,yval+2):
                                 for xi in range(xval-1,xval+2):
-                                    dist = sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
+                                    dist = np.sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
                                     qaData[xi,yi] = qavalue/((1+dist)**2)
 
                 print("\tY Center: "+formatNum(currYout)+"\t Xref: "+str(xs[0])+"\t Cov. Frac: "+formatNum(covfrac))
@@ -3894,13 +4785,13 @@ class rectifyProcess(fatboyProcess):
         print("rectifyProcess::traceMOSContinuaRectification> Successfully traced out "+str(len(yout))+" datapoints in "+str(ncont)+ " continua.")
         self._log.writeLog(__name__, "Successfully traced out "+str(len(yout))+" datapoints in "+str(ncont)+ " continua.")
         #Convert to arrays
-        xin = array(xin)
-        yin = array(yin)
-        yout = array(yout)
+        xin = np.array(xin)
+        yin = np.array(yin)
+        yout = np.array(yout)
         if (mosMode == "use_slitpos"):
-            xslitin = array(xslitin)
+            xslitin = np.array(xslitin)
         elif (mosMode == "independent_slitlets"):
-            islit = array(islit)
+            islit = np.array(islit)
 
         #Write out more qa data
         qafile = outdir+"/rectified/qa_"+fdu._id+"-continua.dat"
@@ -3915,6 +4806,7 @@ class rectifyProcess(fatboyProcess):
             for i in range(len(yout)):
                 f.write(str(xin[i])+'\t'+str(yin[i])+'\t'+str(yout[i])+'\n')
         f.close()
+        statsf.close()
 
         if (mosMode == "use_slitpos"):
             return (xin, yin, yout, xslitin)
@@ -3979,10 +4871,10 @@ class rectifyProcess(fatboyProcess):
         print("rectifyProcess::traceMOSSkylineRectification> Searching for sky/arclamp to trace out, using "+skyFDU.getFullId()+"...")
         self._log.writeLog(__name__, "Searching for sky/arclamp to trace out, using "+skyFDU.getFullId()+"...")
 
-        skyData = skyFDU.getData().copy()
+        skyData = skyFDU.getData(force_cpu=True).copy()
 
         if (not calibs['slitmask'].hasProperty("nslits")):
-            calibs['slitmask'].setProperty("nslits", calibs['slitmask'].getData().max())
+            calibs['slitmask'].setProperty("nslits", int(calibs['slitmask'].getData(force_cpu=True).max()))
         nslits = calibs['slitmask'].getProperty("nslits")
         if (calibs['slitmask'].hasProperty("regions")):
             (sylo, syhi, slitx, slitw) = calibs['slitmask'].getProperty("regions")
@@ -3997,9 +4889,9 @@ class rectifyProcess(fatboyProcess):
                 print("rectifyProcess::traceMOSSkylineRectification> No region file given.  Calculating regions from slitmask...")
                 self._log.writeLog(__name__, "No region file given.  Calculating regions from slitmask...")
                 if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                    cut1d = calibs['slitmask'].getData()[:,xsize//2].astype(float64)
+                    cut1d = calibs['slitmask'].getData()[:,xsize//2].astype(np.float64)
                 elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                    cut1d = calibs['slitmask'].getData()[xsize//2,:].astype(float64)
+                    cut1d = calibs['slitmask'].getData()[xsize//2,:].astype(np.float64)
                 #detect nonzero points in 1-d cut to find regions
                 slitlets = extractNonzeroRegions(cut1d, 10) #min_width = 10
                 if (slitlets is None):
@@ -4010,8 +4902,8 @@ class rectifyProcess(fatboyProcess):
                     return None
                 sylo = slitlets[:,0]
                 syhi = slitlets[:,1]
-                slitx = array([xsize//2]*len(sylo))
-                slitw = array([3]*len(sylo))
+                slitx = np.array([xsize//2]*len(sylo))
+                slitw = np.array([3]*len(sylo))
             else:
                 #Read region file
                 if (regFile.endswith(".reg")):
@@ -4029,14 +4921,29 @@ class rectifyProcess(fatboyProcess):
             calibs['slitmask'].setProperty("regions", (sylo, syhi, slitx, slitw))
 
         #Use GPU to calculuate xind
-        yind = arange(ysize, dtype=float32).reshape(ysize,1)
+        yind = np.arange(ysize, dtype=np.float32).reshape(ysize,1)
         if (self._fdb.getGPUMode()):
             xind = calcXin(xsize, ysize)
         else:
-            xind = arange(xsize*ysize, dtype=float32).reshape(ysize,xsize) % xsize
+            xind = np.arange(xsize*ysize, dtype=np.float32).reshape(ysize,xsize) % xsize
 
         #Use helper method to all ylo, yhi for each slit in each frame
         (ylos, yhis, slitx, slitw) = findRegions(calibs['slitmask'].getData(), nslits, calibs['slitmask'], gpu=self._fdb.getGPUMode(), log=self._log)
+
+        #Per-datapoint diagnostic stats file, same convention as
+        #traceMOSContinuaRectification's stats_<fduid>.txt -- this function had none before.
+        #One row per candidate y-step per skyline: fduid, slitidx, xcen (line center), y, code.
+        #Codes: 0=kept, 1=init failed (no data at first point, whole line abandoned), 2=no data
+        #at this y (tests 1-3 failed), 4=peak too far from current X, 5=gaussian fit raised an
+        #exception, 6=leastsq exceeded max function calls, 7=negative total flux, 8=negative
+        #FWHM, 9=FWHM too different from first point's FWHM, 11=kept at the mid/end discontinuity
+        #point, 12=rejected: within 4*step of last kept point but too far in X, 13=rejected: too
+        #far from the trend line predicted from recent points (unlike the continuum tracer, this
+        #point is NOT added to lastXs/lastYs here -- pre-existing behavior, unchanged),
+        #15=box ran off the edge of the chip, 16=degenerate box (no valid pixels)
+        statsfile = outdir+"/rectified/stats_"+fdu._id+"-skylines.txt"
+        statsf = open(statsfile, 'w')
+        statsf.write("#fduid\tslitidx\txcen\ty\tcode\n")
 
         #Setup output lists
         xin = []
@@ -4046,7 +4953,7 @@ class rectifyProcess(fatboyProcess):
         iseg = []
         xprime = []
         #qa data
-        qaData = skyFDU.getData().copy()
+        qaData = skyFDU.getData(force_cpu=True).copy()
 
         #Loop over slitlets
         for slitidx in range(nslits):
@@ -4065,11 +4972,11 @@ class rectifyProcess(fatboyProcess):
             if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
                 currMask = calibs['slitmask'].getData()[ylo:yhi+1,:] == (slitidx+1)
                 slit = skyData[ylo:yhi+1,:]*currMask
-                oned = sum(slit, 0)
+                oned = np.sum(slit, 0)
             elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
                 currMask = calibs['slitmask'].getData()[:,ylo:yhi+1] == (slitidx+1)
                 slit = skyData[:,ylo:yhi+1]*currMask
-                oned = sum(slit, 1)
+                oned = np.sum(slit, 1)
 
             #write_fits_file('slit.fits', slit)
             if (useAlternate):
@@ -4077,9 +4984,9 @@ class rectifyProcess(fatboyProcess):
                 #Alternate method is finding n (default 11) central pixels of slit and taking a median cut at each x
                 for j in range(len(oned)):
                     if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                        b = where(calibs['slitmask'].getData()[ylo:yhi+1,j] == slitidx+1)
+                        b = np.where(calibs['slitmask'].getData()[ylo:yhi+1,j] == slitidx+1)
                     elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                        b = where(calibs['slitmask'].getData()[j,ylo:yhi+1] == slitidx+1)
+                        b = np.where(calibs['slitmask'].getData()[j,ylo:yhi+1] == slitidx+1)
                     if (len(b[0]) < alternateBoxsize):
                         oned[j] = 0
                         continue
@@ -4101,7 +5008,7 @@ class rectifyProcess(fatboyProcess):
             else:
                 z = smooth1dCPU(oned, 5, 1)
             medVal = arraymedian(z, nonzero=True)
-            sig = z[where(z != 0)].std()
+            sig = z[np.where(z != 0)].std()
 
             if (usePlot and (debug or writePlots)):
                 plt.plot(z)
@@ -4111,12 +5018,12 @@ class rectifyProcess(fatboyProcess):
             z[-15:] = 0.
 
             #First pass at globally finding sky lines
-            while (max(z) > medVal+thresh*sig):
-                if (max(z) <= 0):
+            while (np.max(z) > medVal+thresh*sig):
+                if (np.max(z) <= 0):
                     #All points have been zeroed out
                     break
                 #Find brightest point
-                b = (where(z == max(z)))[0][0]
+                b = (np.where(z == np.max(z)))[0][0]
                 #Check that it matches min threshold
                 if (z[b] > medVal+thresh*sig):
                     valid = True
@@ -4138,22 +5045,22 @@ class rectifyProcess(fatboyProcess):
                     else:
                         #Fit and subtract gaussian
                         refCut = z[b-10:b+11]**2
-                        p = zeros(4, dtype=float64)
-                        p[0] = max(refCut)
+                        p = np.zeros(4, dtype=np.float64)
+                        p[0] = np.max(refCut)
                         p[1] = 10
                         p[2] = 2
                         p[3] = gpu_arraymedian(refCut)
-                        lsq = leastsq(gaussResiduals, p, args=(arange(len(refCut), dtype=float64), refCut))
+                        lsq = leastsq(gaussResiduals, p, args=(np.arange(len(refCut), dtype=np.float64), refCut))
                         #Subtract line from z
-                        p = zeros(4)
-                        p[0] = sqrt(abs(lsq[0][0]))
+                        p = np.zeros(4)
+                        p[0] = math.sqrt(abs(lsq[0][0]))
                         p[1] = b+lsq[0][1]-10
-                        p[2] = abs(lsq[0][2]*sqrt(2))
-                        z -= gaussFunction(p, arange(len(z), dtype=float32))
+                        p[2] = abs(lsq[0][2]*math.sqrt(2))
+                        z -= gaussFunction(p, np.arange(len(z), dtype=np.float32))
                         z[int(b-lsq[0][2]):int(b+lsq[0][2]+0.5)] = 0
                     #Update median and std dev
                     medVal = arraymedian(z, nonzero=True)
-                    sig = z[where(z != 0)].std()
+                    sig = z[np.where(z != 0)].std()
             #Split into 4 sections for two pass detection
             if (useTwoPasses):
                 if (self._fdb._verbosity == fatboyLog.VERBOSE):
@@ -4164,25 +5071,25 @@ class rectifyProcess(fatboyProcess):
                     xs.append(k)
                 #Loop over each section
                 for k in range(len(xs)-1):
-                    #Create new array with "z" value for just this section and zero out edges
+                    #Create new np.array with "z" value for just this section and zero out edges
                     zlocal = z[xs[k]:xs[k+1]]
                     zlocal[0:15] = 0.
                     zlocal[-15:] = 0.
                     medVal = arraymedian(zlocal, nonzero=True)
                     #Calculate sigma if there are nonzero points left in this section
-                    if (len(where(zlocal != 0)[0]) != 0):
-                        sig = zlocal[where(zlocal != 0)].std()
+                    if (len(np.where(zlocal != 0)[0]) != 0):
+                        sig = zlocal[np.where(zlocal != 0)].std()
                     else:
                         #set sigma to 10000 - just a way to fail condition of while loop
                         sig=10000.
                     #Always try to get at least one line if there is any nonzero data
                     firstPass = True
-                    while (max(zlocal) > medVal+thresh*sig or firstPass):
-                        if (max(zlocal) <= 0):
+                    while (np.max(zlocal) > medVal+thresh*sig or firstPass):
+                        if (np.max(zlocal) <= 0):
                             #All points have been zeroed out
                             break
                         #Find brightest point
-                        b = (where(zlocal == max(zlocal)))[0][0]
+                        b = (np.where(zlocal == np.max(zlocal)))[0][0]
                         #If first pass, lower threshold to just 1.5 sigma so that at least one point
                         #can be used to anchor fit in this section
                         if (firstPass and zlocal[b] < medVal+1.5*sig):
@@ -4197,7 +5104,7 @@ class rectifyProcess(fatboyProcess):
                             for l in range(b-5,b+6):
                                 if (zlocal[l] == 0):
                                     valid = False
-                            #print b+xs[k], len(where(zlocal != 0)[0]), (zlocal[b]-med)/sig
+                            #print b+xs[k], len(np.where(zlocal != 0)[0]), (zlocal[b]-med)/sig
                             firstPass = False
                             #This line is valid -- it is at least 6 pixels away from another line
                             if valid:
@@ -4208,21 +5115,30 @@ class rectifyProcess(fatboyProcess):
                                     self._log.writeLog(__name__, "Found skyline: Center = "+str(b+xs[k])+"; sigma = "+str((zlocal[b]-medVal)/sig), printCaller=False, tabLevel=2, verbosity=fatboyLog.VERBOSE)
                             #Zero out +/-15 pixels from this line in second pass
                             zlocal[b-15:b+15] = 0
-                            if (len(where(zlocal != 0)[0]) == 0):
+                            if (len(np.where(zlocal != 0)[0]) == 0):
                                 break
                             #update median and sd
                             medVal = arraymedian(zlocal, nonzero=True)
-                            sig = zlocal[where(zlocal != 0)].std()
+                            sig = zlocal[np.where(zlocal != 0)].std()
 
-            #Use brightest skyline to trace out range in y where skylines are visible
+            #Use brightest skyline to trace out range in y np.where skylines are visible
             #(In case they cut off before the top/bottom of the slitlet/order)
+            if (len(xcenters) == 0):
+                #No skylines detected above threshold anywhere in this slit at all (as opposed
+                #to lines being found but individually failing to trace, handled further below
+                #via nlines) -- xcenters[0] just below would otherwise raise an unguarded
+                #IndexError and take down the whole run.  Found by code reading during the
+                #rectify audit, not yet observed on real data -- see the audit notes.
+                print("rectifyProcess::traceMOSSkylineRectification> Warning: No skylines detected above threshold in slit "+str(slitidx+1)+"!")
+                self._log.writeLog(__name__, "No skylines detected above threshold in slit "+str(slitidx+1)+"!", type=fatboyLog.WARNING)
+                continue
             nlines = len(xcenters)
             bcen = int(xcenters[0])
             #Sum 1-d cut at 5 pixels centered around skyline
             if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                bline = sum(slit[:,bcen-2:bcen+3],1, dtype=float64)
+                bline = np.sum(slit[:,bcen-2:bcen+3],1, dtype=np.float64)
             elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                bline = sum(slit[bcen-2:bcen+3,:],0, dtype=float64)
+                bline = np.sum(slit[bcen-2:bcen+3,:],0, dtype=np.float64)
             #Calculate median and std dev
             blmed = arraymedian(bline)
             blsig = bline.std()
@@ -4236,7 +5152,7 @@ class rectifyProcess(fatboyProcess):
             currY = slitSize//2
             while (not isslitylo and currY > 5):
                 #If 5 consecutive points in 1-d cut are below -2 sigma, we've found lower cutoff
-                if (alltrue(bline[currY-4:currY+1] < blmed-2*blsig)):
+                if (np.all(bline[currY-4:currY+1] < blmed-2*blsig)):
                     slitylo = currY
                     isslitylo = True
                 currY-=1
@@ -4245,7 +5161,7 @@ class rectifyProcess(fatboyProcess):
             currY = slitSize//2
             while (not isslityhi and currY < slitSize-5):
                 #If 5 consecutive points in 1-d cut are below -2 sigma, we've found upper cutoff
-                if (alltrue(bline[currY:currY+5] < blmed-2*blsig)):
+                if (np.all(bline[currY:currY+5] < blmed-2*blsig)):
                     slityhi = currY
                     isslityhi = True
                 currY+=1
@@ -4266,8 +5182,8 @@ class rectifyProcess(fatboyProcess):
             yinit = (slitylo+slityhi)//2
             #step = 5
             ys = list(range(yinit, slitylo-step, -1*step))+list(range(yinit+step, slityhi, step))
-            #Index array used for fitting
-            slitxind = arange(xsize, dtype=float64)
+            #Index np.array used for fitting
+            slitxind = np.arange(xsize, dtype=np.float64)
 
             #Setup output lists
             slitxin = []
@@ -4288,16 +5204,16 @@ class rectifyProcess(fatboyProcess):
                     slit = medianfilter2dCPU(slit, axis="Y")
 
             #write_fits_file('slit_mf.fits', slit)
-            lineMask = ones(slit.shape, int32) #Array to mask that have been found to subtract from data
+            lineMask = np.ones(slit.shape, np.int32) #Array to mask that have been found to subtract from data
 
             #Loop over list of skylines
             for xcen in xcenters:
                 if (useAlternate):
                     #Update yinit and ys here based on this individual line
                     if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                        b = where(calibs['slitmask'].getData()[ylo:yhi+1,xcen] == slitidx+1)
+                        b = np.where(calibs['slitmask'].getData()[ylo:yhi+1,xcen] == slitidx+1)
                     elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                        b = where(calibs['slitmask'].getData()[xcen,ylo:yhi+1] == slitidx+1)
+                        b = np.where(calibs['slitmask'].getData()[xcen,ylo:yhi+1] == slitidx+1)
                     lineylo = max(b[0].min(), 5)
                     lineyhi = min(b[0].max(), ysize-6)
                     yinit = (lineylo+lineyhi)//2
@@ -4310,6 +5226,10 @@ class rectifyProcess(fatboyProcess):
                 #xcoords and ycoords contain lists of fit (x,y) points
                 xcoords = []
                 ycoords = []
+                #Per-datapoint diagnostic log: (y, rejection code), written to
+                #stats_<fduid>-skylines.txt at the end of this line's trace -- see the code list
+                #where statsf is opened above.
+                ptlog = []
                 #peak values of fits are kept and used as rejection criteria later
                 peaks = []
                 #Up to last 10 (x,y) pairs are kept and used in various rejection criteria
@@ -4319,7 +5239,7 @@ class rectifyProcess(fatboyProcess):
                 if (gaussWidth < 2):
                     #Minimum 2 pixels
                     gaussWidth = 2
-                gaussWidth /= sqrt(2)
+                gaussWidth /= np.sqrt(2)
 
                 if (usePlot and self.getOption("debug_mode", fdu.getTag()).lower() == "yes"):
                     print("LINE", xcen, yinit)
@@ -4337,21 +5257,23 @@ class rectifyProcess(fatboyProcess):
                     xlo = int(currX - skybox)
                     xhi = int(currX + skybox)+1
                     if (xlo < 0):
+                        ptlog.append((ys[j], 15))
                         continue
 
                     #multiply by lineMask once here
                     slitm = slit*lineMask
                     if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                        outerbox = gpu_arraymedian((slitm)[ys[j]-5:ys[j]+6,max(0, xlo-skybox):xhi+skybox].copy(), axis="Y")
+                        outerbox = gpu_arraymedian((slitm)[ys[j]-5:ys[j]+6,max(0,  xlo-skybox):xhi+skybox].copy(), axis="Y")
                         x = gpu_arraymedian((slitm)[ys[j]-5:ys[j]+6,xlo:xhi].copy(), axis="Y")
                     elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                        outerbox = gpu_arraymedian((slitm)[max(0, xlo-skybox):xhi+skybox,ys[j]-step:ys[j]+step+1].copy(), axis="X")
+                        outerbox = gpu_arraymedian((slitm)[max(0,  xlo-skybox):xhi+skybox,ys[j]-step:ys[j]+step+1].copy(), axis="X")
                         x = gpu_arraymedian((slitm)[xlo:xhi,ys[j]-step:ys[j]+step+1].copy(), axis="X")
                     if (type(x) == int):
+                        ptlog.append((ys[j], 16))
                         continue
                     #if (j == 0 and slitidx == 2):
-                        #plt.plot(arange(len(outerbox))+xlo-skybox, outerbox)
-                        #plt.plot(arange(len(x))+xlo, x)
+                        #plt.plot(np.arange(len(outerbox))+xlo-skybox, outerbox)
+                        #plt.plot(np.arange(len(x))+xlo, x)
                         #plt.show()
 
                     #Rejection criteria
@@ -4366,14 +5288,16 @@ class rectifyProcess(fatboyProcess):
                     #Test 3: max value of inner box after 3 pixel smoothing
                     #must be greater than median+1*sigma of outer box
                     #Don't let first point fail this test
-                    if (j != 0 and max(smooth1dCPU(x,3,1)) < arraymedian(outerbox) + outerbox.std()):
+                    if (j != 0 and np.max(smooth1dCPU(x,3,1)) < arraymedian(outerbox) + outerbox.std()):
                         noData = True
                     #If first iteration break
                     if (noData and j == 0):
                         #print "ERR1", x.mean(), outerbox.mean(), gpu_arraymedian(x), gpu_arraymedian(outerbox)
+                        ptlog.append((ys[j], 1))
                         break
                     elif (noData):
                         #print "ERR1A", x.mean(), outerbox.mean(), gpu_arraymedian(x), gpu_arraymedian(outerbox), max(smooth1dCPU(x,3,1)), outerbox.std()
+                        ptlog.append((ys[j], 2))
                         continue
 
                     xlo -= skybox
@@ -4384,40 +5308,46 @@ class rectifyProcess(fatboyProcess):
                     #Sum 11 pixel box and fit 1-d Gaussian
                     #Use 11 instead of 5 to wash out noise more and obtain better fit
                     if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                        x = sum((slitm)[ys[j]-step:ys[j]+step+1,xlo:xhi], 0, dtype=float64)
+                        x = np.sum((slitm)[ys[j]-step:ys[j]+step+1,xlo:xhi], 0, dtype=np.float64)
                     elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                        x = sum((slitm)[xlo:xhi,ys[j]-step:ys[j]+step+1], 1, dtype=float64)
+                        x = np.sum((slitm)[xlo:xhi,ys[j]-step:ys[j]+step+1], 1, dtype=np.float64)
                     if (len(x) < 3*skybox):
+                        ptlog.append((ys[j], 16))
                         continue
                     x[x<0] = 0
 
                     #Initial guesses for Gaussian fit
-                    p = zeros(4, dtype=float64)
-                    p[0] = max(x[skybox:-skybox])
-                    p[1] = (where(x == p[0]))[0][0]+xlo
+                    p = np.zeros(4, dtype=np.float64)
+                    p[0] = np.max(x[skybox:-skybox])
+                    p[1] = (np.where(x == p[0]))[0][0]+xlo
                     p[2] = gaussWidth
                     p[3] = gpu_arraymedian(x.copy())
                     if (abs(p[1]-currX) > skybox):
                         #Highest value is > skybox pixels from the previously fit peak.  Throw out this point
                         #print "ERR2"
+                        ptlog.append((ys[j], 4))
                         continue
                     try:
                         lsq = leastsq(gaussResiduals, p, args=(slitxind[xlo:xhi], x))
                     except Exception as ex:
+                        ptlog.append((ys[j], 5))
                         continue
 
                     #Error checking results of leastsq call
                     if (lsq[1] == 5):
                         #exceeded max number of calls = ignore
                         #print "ERR3"
+                        ptlog.append((ys[j], 6))
                         continue
                     if (lsq[0][0]+lsq[0][3] < 0 and j != 0):
                         #flux less than zero = ignore unless first datapoint
                         #print "ERR4"
+                        ptlog.append((ys[j], 7))
                         continue
                     if (lsq[0][2] < 0 and j != 0):
                         #negative fwhm = ignore unless first datapoint
                         #print "ERR5"
+                        ptlog.append((ys[j], 8))
                         continue
                     if (j == 0):
                         #First datapoint -- update currX, currY, append to all lists
@@ -4428,6 +5358,7 @@ class rectifyProcess(fatboyProcess):
                         ycoords.append(ys[j]+ylo)
                         lastXs.append(lsq[0][1])
                         lastYs.append(ys[j])
+                        ptlog.append((ys[j], 0))
                         #update gaussWidth to be actual fit FWHM
                         if (lsq[0][2] < gaussWidth and lsq[0][2] > 1):
                             #1.5 pixel minimum default
@@ -4441,6 +5372,7 @@ class rectifyProcess(fatboyProcess):
                                 gaussWidth = max(abs(lsq[0][2]), 1.5)
                             else:
                                 #print "ERR6", gaussWidth, lsq[0][2]
+                                ptlog.append((ys[j], 9))
                                 continue
                         #Sanity check
                         #Calculate predicted "ref" value of X based on slope of previous
@@ -4453,9 +5385,9 @@ class rectifyProcess(fatboyProcess):
                         #Compare current x fit value to weighted avg instead of just
                         #previous value.
                         for i in range(len(lastXs)):
-                            wavg += lastXs[i]/sqrt(abs(lastYs[i]-ys[j]))
-                            wavgy += lastYs[i]/sqrt(abs(lastYs[i]-ys[j]))
-                            wavgDivisor += 1./sqrt(abs(lastYs[i]-ys[j]))
+                            wavg += lastXs[i]/math.sqrt(abs(lastYs[i]-ys[j]))
+                            wavgy += lastYs[i]/math.sqrt(abs(lastYs[i]-ys[j]))
+                            wavgDivisor += 1./math.sqrt(abs(lastYs[i]-ys[j]))
                         if (wavgDivisor != 0):
                             wavg = wavg/wavgDivisor
                             wavgy = wavgy/wavgDivisor
@@ -4465,12 +5397,12 @@ class rectifyProcess(fatboyProcess):
                             wavgy = currY
                         #More than 50 pixels in deltaY between weight average of last 10
                         #datapoints and current Y
-                        #And not the discontinuity in middle of ys where we jump from end back to center
+                        #And not the discontinuity in middle of ys np.where we jump from end back to center
                         #because abs(ys[j]-ys[j-1]) == step
                         if (abs(ys[j]-ys[j-1]) == step and abs(wavgy-ys[j]) > 50):
                             if (len(lastXs) > 1):
                                 #Fit slope to lastXs
-                                lin = leastsq(linResiduals, [0.,0.], args=(array(lastYs),array(lastXs)))
+                                lin = leastsq(linResiduals, [0.,0.], args=(np.array(lastYs),np.array(lastXs)))
                                 slope = lin[0][1]
                             else:
                                 #Only 1 datapoint, use +/- maxSlope as slope
@@ -4480,11 +5412,11 @@ class rectifyProcess(fatboyProcess):
                             #Calculate guess for refX and max acceptable error
                             #err = 1+maxSlope*deltaY, with a max value of 3.
                             refX = wavg+slope*(ys[j]-wavgy)
-                            maxerr = min(1+int(abs(ys[j]-wavgy)*.02),max(3,10*maxSlope))
+                            maxerr = min(1+int(abs(ys[j]-wavgy)*.02),max(3, 10*maxSlope))
                         else:
                             if (len(lastXs) > 2):
                                 #Fit slope to lastXs
-                                lin = leastsq(linResiduals, [0.,0.], args=(array(lastYs),array(lastXs)))
+                                lin = leastsq(linResiduals, [0.,0.], args=(np.array(lastYs),np.array(lastXs)))
                                 slope = lin[0][1]
                             else:
                                 #Less than 4 datapoints, use +/-maxSlope as slope
@@ -4494,7 +5426,7 @@ class rectifyProcess(fatboyProcess):
                             #Calculate guess for refX and max acceptable error
                             #0.5 <= maxerr <= 2 in this case.  Use slope*50 if it falls in that range
                             refX = wavg+slope*(ys[j]-wavgy)
-                            maxerr = max(min(abs(slope*50),max(2,10*maxSlope)),0.5)
+                            maxerr = max(min(abs(slope*50),max(2, 10*maxSlope)),0.5)
                         #Discontinuity point in ys. Keep if within +/- 1 (or step*maxSlope)
                         if (ys[j] == yinit+step and abs(lsq[0][1]-currX) < max(step*abs(maxSlope), 1)):
                             #update currX, currY, append to all lists
@@ -4505,12 +5437,14 @@ class rectifyProcess(fatboyProcess):
                             ycoords.append(ys[j]+ylo)
                             lastXs.append(lsq[0][1])
                             lastYs.append(ys[j])
+                            ptlog.append((ys[j], 11))
                         elif (abs(lsq[0][1] - refX) < maxerr):
                             #Regular datapoint.  Apply sanity check rejection criteria here
                             #Discard if farther than maxerr away from refX
                             if (abs(ys[j]-currY) < 4*step and maxerr > 1 and abs(lsq[0][1]-currX) > maxerr):
                                 #Also discard if < 20 pixels in Y from last fit datapoint, and deltaX > 1
                                 #print "ERRX", abs(ys[j]-currY), 4*step, maxerr, lsq[0][1], currX, abs(lsq[0][1]-currX), refX
+                                ptlog.append((ys[j], 12))
                                 continue
                             #update currX, currY, append to all lists
                             currX = lsq[0][1]
@@ -4520,13 +5454,17 @@ class rectifyProcess(fatboyProcess):
                             ycoords.append(ys[j]+ylo)
                             lastXs.append(lsq[0][1])
                             lastYs.append(ys[j])
+                            ptlog.append((ys[j], 0))
                             #keep lastXs and lastYs at 10 elements or less
                             if (len(lastYs) > 10):
                                 lastXs.pop(0)
                                 lastYs.pop(0)
-                        #else:
+                        else:
                             #print "ERR8", lsq[0][1], refX, abs(lsq[0][1] - refX), maxerr
+                            ptlog.append((ys[j], 13))
                     #print ys[j], p[1], lsq[0][1], lsq[0][0], lsq[0][2]
+                for (pty, ptcode) in ptlog:
+                    statsf.write(skyFDU.getFullId()+"\t"+str(slitidx+1)+"\t"+str(xcen)+"\t"+str(pty)+"\t"+str(ptcode)+"\n")
                 if (self._fdb._verbosity == fatboyLog.VERBOSE):
                     print("\t\tLine centered at "+str(xcen)+" in "+skyFDU.getFullId()+": found "+str(len(xcoords))+" datapoints.")
                     self._log.writeLog(__name__, "Line centered at "+str(xcen)+" in "+skyFDU.getFullId()+": found "+str(len(xcoords))+" datapoints.", printCaller=False, tabLevel=2, verbosity=fatboyLog.VERBOSE)
@@ -4542,12 +5480,12 @@ class rectifyProcess(fatboyProcess):
                 #Find outliers > 2.5 sigma in peak values and remove them
                 #First store first value as xout
                 currXout = xcoords[0]
-                peaks = array(peaks)
+                peaks = np.array(peaks)
                 peakmed = arraymedian(peaks)
                 peaksd = peaks.std()
                 b = (peaks > peakmed-2.5*peaksd)*(peaks < peakmed+2.5*peaksd)
-                xcoords = array(xcoords)[b]
-                ycoords = array(ycoords)[b]
+                xcoords = np.array(xcoords)[b]
+                ycoords = np.array(ycoords)[b]
 
                 #Check coverage fraction
                 if (len(xcoords) < 3):
@@ -4561,7 +5499,7 @@ class rectifyProcess(fatboyProcess):
 
                 #Fit 2nd order order polynomial to datapoints, X = f(Y)
                 order = 2
-                p = zeros(order+1, float64)
+                p = np.zeros(order+1, np.float64)
                 p[0] = xcoords[0]
                 try:
                     lsq = leastsq(polyResiduals, p, args=(ycoords,xcoords,order))
@@ -4572,7 +5510,7 @@ class rectifyProcess(fatboyProcess):
                 slitxprime = polyFunction(lsq[0], ycoords, order)
                 xresid = slitxprime-xcoords
                 #Remove outliers and refit
-                b = abs(xresid) < xresid.mean()+2.5*xresid.std()
+                b = np.abs(xresid) < xresid.mean()+2.5*xresid.std()
                 xcoords = xcoords[b]
                 ycoords = ycoords[b]
                 if (self._fdb._verbosity == fatboyLog.VERBOSE):
@@ -4582,17 +5520,18 @@ class rectifyProcess(fatboyProcess):
                 #Check coverage fraction
                 covfrac = len(xcoords)*100.0/len(ys)
                 if (covfrac >= minCovFrac):
-                    slitxin.extend(xcoords)
-                    slityin.extend(ycoords)
                     if (useAlternate):
                         #update currXout - needs to be based on a consistent yinit
                         #Fit 2nd order polynomial to remaining datapoints and evaluate at yref
+                        #Refit before appending: a failed fit used to skip only slitxout and leave the lists different lengths
                         yref = (slitylo+slityhi)//2+ylo
                         try:
                             lsq = leastsq(polyResiduals, p, args=(ycoords,xcoords,order))
                         except Exception as ex:
                             continue
                         currXout = polyFunction(lsq[0], yref, order)
+                    slitxin.extend(xcoords)
+                    slityin.extend(ycoords)
                     slitxout.extend([currXout]*len(xcoords))
                     nlines += 1
                     qavalue = -50000
@@ -4605,7 +5544,7 @@ class rectifyProcess(fatboyProcess):
                                 continue
                             for yi in range(yval-1,yval+2):
                                 for xi in range(xval-1,xval+2):
-                                    dist = sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
+                                    dist = np.sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
                                     qaData[yi,xi] = qavalue/((1+dist)**2)
                     elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
                         for i in range(len(xcoords)):
@@ -4615,22 +5554,22 @@ class rectifyProcess(fatboyProcess):
                                 continue
                             for yi in range(yval-1,yval+2):
                                 for xi in range(xval-1,xval+2):
-                                    dist = sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
+                                    dist = np.sqrt((ycoords[i]-yi)**2+(xcoords[i]-xi)**2)
                                     qaData[xi,yi] = qavalue/((1+dist)**2)
-                    inys = arange(min(ys), max(ys)+1)
+                    inys = np.arange(np.min(ys), np.max(ys)+1)
                     outxs = polyFunction(lsq[0], inys+ylo, order)
 
                     #Mask out line based on FWHM and 2nd order fit to this individual line
                     if (fdu.dispersion == fdu.DISPERSION_HORIZONTAL):
-                        xind = arange(lineMask.size).reshape(lineMask.shape) % lineMask.shape[1]
+                        xind = np.arange(lineMask.size).reshape(lineMask.shape) % lineMask.shape[1]
                         outxs = outxs.reshape((outxs.size,1))
-                        b = (xind[inys,:] >= int32(outxs-gaussWidth))*(xind[inys,:] <= int32(outxs+gaussWidth+0.5))
+                        b = (xind[inys,:] >= np.int32(outxs-gaussWidth))*(xind[inys,:] <= np.int32(outxs+gaussWidth+0.5))
                         tempMask = lineMask[inys, :]
                         tempMask[b] = 0
                         lineMask[inys, :] = tempMask
                     elif (fdu.dispersion == fdu.DISPERSION_VERTICAL):
-                        xind = arange(lineMask.size).reshape(lineMask.shape)//lineMask.shape[1]
-                        b = (xind[:,inys] >= int32(outxs-gaussWidth))*(xind[:,inys] <= int32(outxs+gaussWidth+0.5))
+                        xind = np.arange(lineMask.size).reshape(lineMask.shape)//lineMask.shape[1]
+                        b = (xind[:,inys] >= np.int32(outxs-gaussWidth))*(xind[:,inys] <= np.int32(outxs+gaussWidth+0.5))
                         tempMask = lineMask[:, inys]
                         tempMask[b] = 0
                         lineMask[:, inys] = tempMask
@@ -4639,7 +5578,7 @@ class rectifyProcess(fatboyProcess):
                     print("\t\tX Center: "+formatNum(currXout)+"\t Yref: "+str(ys[0])+"\t Cov. Frac: "+formatNum(covfrac))
                     self._log.writeLog(__name__, "X Center: "+formatNum(currXout)+"\t Yref: "+str(ys[0])+"\t Cov. Frac: "+formatNum(covfrac), printCaller=False, tabLevel=2, verbosity=fatboyLog.VERBOSE)
 
-            #write_fits_file('linemask.fits',lineMask,int32)
+            #write_fits_file('linemask.fits',lineMask,np.int32)
             #write_fits_file('masked.fits',slit*lineMask)
             if (nlines == 0):
                 print("rectifyProcess::traceMOSSkylineRectification> Warning: Could not trace out any skylines in slit "+str(slitidx+1))
@@ -4648,9 +5587,9 @@ class rectifyProcess(fatboyProcess):
             print("\tSlit "+str(slitidx+1)+": Successfully traced out "+str(nlines)+ " skylines.  Fitting transformation...")
             self._log.writeLog(__name__, "\tSlit "+str(slitidx+1)+": Successfully traced out "+str(nlines)+ " skylines.  Fitting transformation...", printCaller=False, tabLevel=1)
             #Convert to arrays
-            slitxin = array(slitxin)
-            slityin = array(slityin)
-            slitxout = array(slitxout)
+            slitxin = np.array(slitxin)
+            slityin = np.array(slityin)
+            slitxout = np.array(slitxout)
 
             for seg in range(n_segments):
                 xstride = xsize//n_segments
@@ -4669,7 +5608,7 @@ class rectifyProcess(fatboyProcess):
                 terms = 0
                 for j in range(fit_order+2):
                     terms+=j
-                p = zeros(terms)
+                p = np.zeros(terms)
                 #Initial guess is f(x_in, y_in) = x_in
                 p[1] = 1
                 if (len(seg_slitxin) <= terms):
@@ -4699,10 +5638,10 @@ class rectifyProcess(fatboyProcess):
                 sigThresh = 2
                 niter = 0
                 norig = len(seg_slitxout)
-                bad = where(abs(xresid-residmean)/residstddev > sigThresh)
+                bad = np.where(np.abs(xresid-residmean)/residstddev > sigThresh)
                 while (len(bad[0]) > 0):
                     niter += 1
-                    good = (abs(xresid-residmean)/residstddev <= sigThresh)
+                    good = (np.abs(xresid-residmean)/residstddev <= sigThresh)
                     seg_slitxin = seg_slitxin[good]
                     seg_slityin = seg_slityin[good]
                     seg_slitxout = seg_slitxout[good]
@@ -4720,7 +5659,7 @@ class rectifyProcess(fatboyProcess):
                     if (niter > 2):
                         #Gradually increase sigma threshold
                         sigThresh += 0.2
-                    bad = where(abs(xresid-residmean)/residstddev > sigThresh)
+                    bad = np.where(np.abs(xresid-residmean)/residstddev > sigThresh)
                 print("\t\tAfter "+str(niter)+" passes, kept "+str(len(seg_slitxout))+" of "+str(norig)+" datapoints.  Fit: "+formatList(lsq[0]))
                 print("\t\tData - fit mean: "+formatNum(residmean)+"\tsigma: "+formatNum(residstddev))
                 self._log.writeLog(__name__, "After "+str(niter)+" passes, kept "+str(len(seg_slitxout))+" of "+str(norig)+" datapoints.  Fit: "+formatList(lsq[0]), printCaller=False, tabLevel=2)
@@ -4754,6 +5693,7 @@ class rectifyProcess(fatboyProcess):
         for i in range(len(xout)):
             f.write(str(xin[i])+'\t'+str(yin[i])+'\t'+str(xout[i])+'\t'+str(islit[i])+'\t'+str(xprime[i])+'\t'+str(iseg[i])+'\n')
         f.close()
+        statsf.close()
 
         return (xin, yin, xout, islit, iseg)
     #end traceMOSSkylineRectification

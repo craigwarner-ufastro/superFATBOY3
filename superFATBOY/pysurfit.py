@@ -1,3 +1,4 @@
+import numpy as np
 #!/usr/bin/python -u
 import scipy
 from scipy.optimize import leastsq
@@ -26,24 +27,24 @@ def pysurfit(input, out=None, order=1, niter=3, lower=2.5, upper=2.5, inmask=Non
     #Find type
     if (mode is None):
         mode = MODE_FITS
-        if (isinstance(frames[0], str)):
+        if (isinstance(input, str)):
             mode = MODE_FITS
-        elif (isinstance(frames[0], ndarray)):
+        elif (isinstance(input, np.ndarray)):
             mode = MODE_RAW
-        elif (isinstance(frames[0], fatboyDataUnit)):
+        elif (isinstance(input, fatboyDataUnit)):
             mode = MODE_FDU
 
     #Process input
     if (mode == MODE_FITS):
         if (os.access(input, os.F_OK)):
             outimage = pyfits.open(input)
-            data = outimage[mef].data.astype(float32)
+            data = outimage[mef].data.astype(np.float32)
         else:
             print("pysurfit> Could not find file "+input)
             write_fatboy_log(log, logtype, "Could not find file "+input, __name__)
             return None
     elif (mode == MODE_RAW):
-        data = input.astype(float32)
+        data = input.astype(np.float32)
     elif (mode == MODE_FDU):
         data = input.getData()
     elif (mode == MODE_FDU_DIFFERENCE):
@@ -66,7 +67,7 @@ def pysurfit(input, out=None, order=1, niter=3, lower=2.5, upper=2.5, inmask=Non
         nonzero = True
     elif (isinstance(inmask, fatboyDataUnit)):
         inmask = inmask.getData()
-    elif (not isinstance(inmask, ndarray)):
+    elif (not isinstance(inmask, np.ndarray)):
         inmask = None
     else:
         nonzero = True
@@ -86,7 +87,7 @@ def pysurfit(input, out=None, order=1, niter=3, lower=2.5, upper=2.5, inmask=Non
 
     #Setup input mask if not given already
     if (inmask is None):
-        inmask = ones(d2.shape).astype(bool)
+        inmask = np.ones(d2.shape).astype(bool)
     else:
         inmask = (inmask.reshape(nx//bin,bin,ny//bin,bin,).sum(1).sum(2)//bin//bin).astype(bool)
     if (_verbosity == fatboyLog.VERBOSE):
@@ -94,10 +95,10 @@ def pysurfit(input, out=None, order=1, niter=3, lower=2.5, upper=2.5, inmask=Non
     tt = time.time()
 
     #Setup input arrays to calculate surface
-    xin = arange(ny*nx//bin//bin) % (nx//bin)*bin+(bin//2-0.5)
-    yin = arange(ny*nx//bin//bin) // (nx//bin)*bin+(bin//2-0.5)
-    xin = xin.astype(float64)
-    yin = yin.astype(float64)
+    xin = np.arange(ny*nx//bin//bin) % (nx//bin)*bin+(bin//2-0.5)
+    yin = np.arange(ny*nx//bin//bin) // (nx//bin)*bin+(bin//2-0.5)
+    xin = xin.astype(np.float64)
+    yin = yin.astype(np.float64)
     if (_verbosity == fatboyLog.VERBOSE):
         print("\tInput Arrays: ",time.time()-tt,"; Total: ",time.time()-t)
     tt = time.time()
@@ -109,10 +110,16 @@ def pysurfit(input, out=None, order=1, niter=3, lower=2.5, upper=2.5, inmask=Non
     terms = 0
     for j in range(order+2):
         terms+=j
-    p = zeros(terms)
-    p[0] = d2[inmask].mean()
+    p = np.zeros(terms)
+    if (inmask.any()):
+        p[0] = d2[inmask].mean()
+    else:
+        msg = "No unmasked pixels to fit; the fitted surface will be zero."
+        print("\tWARNING: "+msg)
+        write_fatboy_log(log, logtype, msg, __name__, printCaller=False, tabLevel=1, messageType=fatboyLog.WARNING)
+    lsq = (p,)
 
-    keep = ones(d2.shape).astype(bool)
+    keep = np.ones(d2.shape).astype(bool)
     nkeep = (keep*inmask).sum()
     nkeepold = 0
     curriter = 0
@@ -131,6 +138,14 @@ def pysurfit(input, out=None, order=1, niter=3, lower=2.5, upper=2.5, inmask=Non
         if (_verbosity == fatboyLog.VERBOSE):
             print("\t\tMasking: ",time.time()-tt,"; Total: ",time.time()-t)
         tt = time.time()
+        if (len(d2b) < len(p)):
+            #Fewer unmasked points than parameters: cannot fit.  Keep the current parameters.
+            msg = "Only "+str(len(d2b))+" unmasked point(s) for "+str(len(p))+" fit parameters; not fitting.  The fitted surface may be zero."
+            print("\t\tWARNING: "+msg)
+            write_fatboy_log(log, logtype, msg, __name__, printCaller=False, tabLevel=1, messageType=fatboyLog.WARNING)
+            if (curriter == 0):
+                lsq = (p,)
+            break
         lsq = leastsq(pysurfaceResiduals, p, args=(xb,yb,d2b,order))
         if (_verbosity == fatboyLog.VERBOSE):
             print("\t\tCalc Fit: ",time.time()-tt,"; Total: ",time.time()-t)
@@ -146,11 +161,19 @@ def pysurfit(input, out=None, order=1, niter=3, lower=2.5, upper=2.5, inmask=Non
                 fit+=lsq[0][n]*xin**(j-l)*yin**l
                 n+=1
         resid = d2b-fit[b]
-        tempmean = resid.sum()/nkeep
-        tempstddev = sqrt((resid*resid).sum()*(1./(nkeep-1))-tempmean*tempmean*nkeep/(nkeep-1))
+        tempmean = resid.mean()
+        tempstddev = resid.std(ddof=1)
+        if (not np.isfinite(tempstddev) or tempstddev <= 0):
+            #No dispersion: everything was masked (or the data is constant), so there is nothing to sigma clip.
+            #Stop with the current fit (zero surface if nothing was ever fit) instead of clipping every point.
+            msg = "Residuals have zero dispersion (all pixels masked or constant data); not sigma clipping.  The fitted surface may be zero."
+            print("\t\tWARNING: "+msg)
+            write_fatboy_log(log, logtype, msg, __name__, printCaller=False, tabLevel=1, messageType=fatboyLog.WARNING)
+            curriter+=1
+            break
         print("\t\tData - fit    mean: "+str(tempmean) + "   sigma: "+str(tempstddev))
         write_fatboy_log(log, logtype, "Data - fit    mean: "+str(tempmean) + "   sigma: "+str(tempstddev), __name__, printCaller=False, tabLevel=1)
-        keep *= logical_and((d2-fit-tempmean)*(1./tempstddev) <= upper, (d2-fit-tempmean)*(1./tempstddev) >= -lower)
+        keep *= np.logical_and((d2-fit-tempmean)*(1./tempstddev) <= upper, (d2-fit-tempmean)*(1./tempstddev) >= -lower)
         curriter+=1
         nkeepold = nkeep
         nkeep = (keep*inmask).sum()
@@ -160,8 +183,8 @@ def pysurfit(input, out=None, order=1, niter=3, lower=2.5, upper=2.5, inmask=Non
         tt = time.time()
 
     #reconstruct fit from original data size
-    xin = arange(ny*nx).reshape(ny,nx) % nx + 0.
-    yin = arange(ny*nx).reshape(ny,nx) // nx + 0.
+    xin = np.arange(ny*nx).reshape(ny,nx) % nx + 0.
+    yin = np.arange(ny*nx).reshape(ny,nx) // nx + 0.
     fit = data*0.
     fit += lsq[0][0]
     n = 1
@@ -174,12 +197,12 @@ def pysurfit(input, out=None, order=1, niter=3, lower=2.5, upper=2.5, inmask=Non
     tt = time.time()
 
     if (out is not None):
-        print("\tOutput file: "+outfile)
-        write_fatboy_log(log, logtype, "\tOutput file: "+outfile, __name__, printCaller=False, tabLevel=1)
+        print("\tOutput file: "+str(out))
+        write_fatboy_log(log, logtype, "\tOutput file: "+str(out), __name__, printCaller=False, tabLevel=1)
         if (mode == MODE_FITS):
             outimage[mef].data = fit
         elif (mode == MODE_RAW):
-            hdu = pyfits.PrimaryHDU(float32(fit))
+            hdu = pyfits.PrimaryHDU(fit.astype(np.float32))
             outimage = pyfits.HDUList([hdu])
         elif (mode == MODE_FDU or mode == MODE_FDU_TAG):
             outimage = pyfits.open(input.getFilename())

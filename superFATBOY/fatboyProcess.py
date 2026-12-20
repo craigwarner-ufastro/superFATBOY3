@@ -3,7 +3,7 @@
 #
 #
 
-import glob, types
+import glob, traceback, types
 import xml.dom.minidom
 from xml.dom.minidom import Node
 from .fatboyImage import *
@@ -293,14 +293,47 @@ class fatboyProcess:
                 #Execute previous processes
                 print("\tPerforming process "+str(process._pname))
                 self._log.writeLog(__name__, "Performing process "+str(process._pname), printCaller=False, tabLevel=1)
+                #The recursion trace is in the full log at VERBOSE only; the summary keeps just the per-process times
                 if (writeShortLogHeader):
                     writeShortLogHeader = False
-                    self._shortlog.writeLog(__name__, "Recursively processing "+calib.getFullId()+" ("+str(nc)+" of "+str(ncalibs)+")", tabLevel=2)
-                self._shortlog.writeLog(__name__, "Performing process "+str(process._pname), printCaller=False, tabLevel=3)
+                    self._log.writeLog(__name__, "Recursion trace: recursively processing "+calib.getFullId()+" ("+str(nc)+" of "+str(ncalibs)+") from process "+self._pname, printCaller=False, tabLevel=2, verbosity=fatboyLog.VERBOSE)
+                self._log.writeLog(__name__, "Recursion trace: performing process "+str(process._pname)+" on "+calib.getFullId(), printCaller=False, tabLevel=3, verbosity=fatboyLog.VERBOSE)
                 #set default options
                 process.setDefaultOptions()
-                #execute process
-                process.execute(calib, prevProc=prevProcesses)
+                #execute process, timed for the run summary
+                sumToken = self._shortlog.startProcess(process._pname, calib.getFullId(), "calib")
+                try:
+                    success = process.execute(calib, prevProc=prevProcesses)
+                    self._shortlog.endProcess(sumToken, success=bool(success))
+                except Exception as ex:
+                    self._shortlog.endProcess(sumToken, success=False)
+                    #A bad calibration frame (corrupt header, wrong shape, etc.) should not crash
+                    #the whole run -- discard just this one calib and move on.
+                    print("fatboyProcess::recursivelyExecute> ERROR: process "+str(process._pname)+" FAILED on "+calib.getFullId()+" with EXCEPTION: "+str(ex)+".  Discarding this calibration frame.")
+                    self._log.writeLog(__name__, "process "+str(process._pname)+" FAILED on "+calib.getFullId()+" with EXCEPTION: "+str(ex)+".  Discarding this calibration frame.", type=fatboyLog.ERROR)
+                    traceback.print_exc()
+                    self._shortlog.frameDisabled(calib.getFullId(), reason="process "+str(process._pname)+" failed: "+str(ex), process=process._pname)
+                    calib.disable()
+                    continue
+                if (not success):
+                    #Process reported failure.  It has likely already logged why and disabled the
+                    #calib itself, but disable it here too in case it didn't, so a bad calib frame
+                    #doesn't silently keep going through the rest of this recursive chain.
+                    self._shortlog.frameDisabled(calib.getFullId(), process=process._pname)
+                    calib.disable()
+                    continue
+                #Sanity check: don't just trust the reported success -- make sure the calib still
+                #has usable data (mirrors the same check in fatboyDatabase::executeProcesses).
+                try:
+                    d = calib.getData()
+                    if (d is None or d.size == 0):
+                        raise ValueError("process left calibration frame with no data")
+                except Exception as ex:
+                    print("fatboyProcess::recursivelyExecute> ERROR: process "+str(process._pname)+" reported success but left "+calib.getFullId()+" with invalid data ("+str(ex)+").  Discarding this calibration frame.")
+                    self._log.writeLog(__name__, "process "+str(process._pname)+" reported success but left "+calib.getFullId()+" with invalid data ("+str(ex)+").  Discarding this calibration frame.", type=fatboyLog.ERROR)
+                    self._shortlog.frameDisabled(calib.getFullId(), process=process._pname)
+                    calib.disable()
+                    continue
                 #add process name to _processHistory for this FDU
                 #calib.addProcessToHistory(process._pname)
                 calib.addProcessToHistory(histName)
@@ -313,12 +346,29 @@ class fatboyProcess:
                 prevProcesses.append(process)
             if (not writeShortLogHeader):
                 #only set to false if a process is executed
-                self._shortlog.writeLog(__name__, "Time: "+str(time.time()-tt)+"; Total: "+str(time.time()-self._fdb._t), printCaller=False, tabLevel=3)
+                self._log.writeLog(__name__, "Recursion trace: time "+str(time.time()-tt)+"; total "+str(time.time()-self._fdb._t), printCaller=False, tabLevel=3, verbosity=fatboyLog.VERBOSE)
         for j in range(len(calibs)-1, -1, -1):
             currFDU = calibs[j]
             if (not currFDU.inUse):
                 calibs.remove(currFDU)
     #end recursivelyExecute
+
+    ## Report a QA number to the run summary.  metric names the quantity (e.g. "fit RMS (px)"); grade is an optional label
+    ## (excellent, good, satisfactory, marginal, poor, failed); status ok/warn/bad (taken from the grade if not given).
+    def reportQA(self, fdu, metric, value=None, grade=None, status=None, detail=None):
+        try:
+            self._shortlog.reportQA(self._pname, fdu.getFullId() if fdu is not None else None, metric, value, grade=grade, status=status, detail=detail)
+        except Exception:
+            pass
+    #end reportQA
+
+    ## Add a free-text verdict line for this process to the run summary; status ok/warn/bad feeds the checks.
+    def reportLine(self, fdu, text, status="ok"):
+        try:
+            self._shortlog.reportLine(self._pname, fdu.getFullId() if fdu is not None else None, text, status=status)
+        except Exception:
+            pass
+    #end reportLine
 
     ## Set default options here.  Should be overridden by subclasses!
     def setDefaultOptions(self):

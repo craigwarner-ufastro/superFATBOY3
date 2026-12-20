@@ -1,3 +1,4 @@
+import numpy as np
 from superFATBOY.fatboyCalib import fatboyCalib
 from superFATBOY.fatboyDataUnit import fatboyDataUnit
 from superFATBOY.fatboyImage import fatboyImage
@@ -13,7 +14,7 @@ class darkSubtractProcess(fatboyProcess):
     def createMasterDark(self, fdu, darks):
         mdfilename = None
         #use darks[0] for exptime in case this is a dark for a different exptime than the fdu
-        mdname = "masterDarks/mdark-"+str(darks[0].exptime)+"s-"+str(fdu.nreads)+"rd-"+darks[0]._id
+        mdname = "masterDarks/mdark-"+str(darks[0].exptime)+"s-"+str(darks[0].nreads)+"rd-"+darks[0]._id
         outdir = str(self._fdb.getParam("outputdir", fdu.getTag()))
         if (fdu.getTag(mode="composite") is not None):
             mdname += "-"+fdu.getTag(mode="composite").replace(" ","_")
@@ -25,7 +26,7 @@ class darkSubtractProcess(fatboyProcess):
         #Check to see if master dark exists already from a previous run
         prevmdfilename = outdir+"/"+mdname+".fits"
         #Noisemap file
-        nmfile = outdir+"/masterDarks/NM_mdark-"+str(darks[0].exptime)+"s-"+str(fdu.nreads)+"rd-"+darks[0]._id+".fits"
+        nmfile = outdir+"/masterDarks/NM_mdark-"+str(darks[0].exptime)+"s-"+str(darks[0].nreads)+"rd-"+darks[0]._id+".fits"
         if (os.access(prevmdfilename, os.F_OK) and self._fdb.getParam('overwrite_files', fdu.getTag()).lower() == "yes"):
             os.unlink(prevmdfilename)
         elif (os.access(prevmdfilename, os.F_OK)):
@@ -51,6 +52,19 @@ class darkSubtractProcess(fatboyProcess):
                 dark.disable()
             return masterDark
 
+        #Drop darks whose data could not be read (getData disables a bad frame); combine the rest
+        goodDarks = []
+        for dark in darks:
+            if (dark.inUse and dark.getData() is not None):
+                goodDarks.append(dark)
+            else:
+                print("darkSubtractProcess::createMasterDark> WARNING: Dark "+dark.getFullId()+" is unusable.  Not including it in the master dark.")
+                self._log.writeLog(__name__, "Dark "+dark.getFullId()+" is unusable.  Not including it in the master dark.", type=fatboyLog.WARNING)
+        if (len(goodDarks) == 0):
+            print("darkSubtractProcess::createMasterDark> ERROR: No usable darks for "+fdu.getFullId())
+            self._log.writeLog(__name__, "No usable darks for "+fdu.getFullId(), type=fatboyLog.ERROR)
+            return None
+        darks = goodDarks
         #Select cpu/gpu option
         if (self._fdb.getGPUMode()):
             (data, header) = gpu_imcombine.imcombine(darks, outfile=mdfilename, method="median", mef=darks[0]._mef, returnHeader=True, log=self._log)
@@ -73,7 +87,7 @@ class darkSubtractProcess(fatboyProcess):
                 if (self._fdb.getGPUMode()):
                     nm = createNoisemap(masterDark.getData(), ncomb)
                 else:
-                    nm = sqrt(masterDark.getData()/ncomb)
+                    nm = np.sqrt(np.abs(masterDark.getData()/ncomb))
                 masterDark.tagDataAs("noisemap", nm)
                 masterDark.writeTo(nmfile, tag="noisemap")
 
@@ -116,14 +130,26 @@ class darkSubtractProcess(fatboyProcess):
             self.updateNoisemap(fdu, masterDark)
 
         #make sure both are floating point before subtracting
-        fdu.updateData(float32(fdu.getData())-float32(masterDark.getData()))
-        fdu._header.add_history('Dark subtracted using '+masterDark._id)
+        #Hold local references to both arrays: reading one from disk can make the memory manager page the other
+        #out (memory_image_limit), and getData() would then hand back a numpy copy next to a CuPy one.
+        data = fdu.getData()
+        mdata = masterDark.getData()
+        if (self._fdb.getGPUMode()):
+            data = cp.asarray(data.astype(np.float32))
+            mdata = cp.asarray(mdata.astype(np.float32))
+            masterDark.updateData(mdata)
+        fdu.updateData(data.astype(np.float32)-mdata.astype(np.float32))
+        fdu._header.add_history('Dark subtracted using '+masterDark._id)   
         return True
     #end execute
 
     ## OVERRIDE getCalibs
-    def getCalibs(self, fdu, prevProc = None):
+    def getCalibs(self, fdu, prevProc = None, ignoreNreads = False):
         calibs = dict()
+        #ignoreNreads: last-resort retry that accepts a dark with a different number of reads (set below)
+        nreadsMatch = fdu.nreads
+        if (ignoreNreads):
+            nreadsMatch = None
 
         mdfilename = self.getCalib("masterDark", fdu.getTag())
         if (mdfilename is not None):
@@ -153,6 +179,8 @@ class darkSubtractProcess(fatboyProcess):
             self.recursivelyExecute(darks, prevProc)
             #convenience method
             masterDark = self.createMasterDark(fdu, darks)
+            if (masterDark is None):
+                return calibs
             self._fdb.appendCalib(masterDark)
             calibs['masterDark'] = masterDark
             return calibs
@@ -172,11 +200,14 @@ class darkSubtractProcess(fatboyProcess):
             self.recursivelyExecute(darks, prevProc)
             #convenience method
             masterDark = self.createMasterDark(fdu, darks)
+            if (masterDark is None):
+                return calibs
             self._fdb.appendCalib(masterDark)
             calibs['masterDark'] = masterDark
             return calibs
-        print("darkSubtractProcess::getCalibs> Master Dark for exposure time "+str(fdu.exptime)+", nreads "+str(fdu.nreads)+", and section "+str(fdu.section)+" not found!")
-        self._log.writeLog(__name__, "Master Dark for exposure time "+str(fdu.exptime)+", nreads "+str(fdu.nreads)+", and section "+str(fdu.section)+" not found!", type=fatboyLog.WARNING)
+        if (not ignoreNreads):
+            print("darkSubtractProcess::getCalibs> Master Dark for exposure time "+str(fdu.exptime)+", nreads "+str(fdu.nreads)+", and section "+str(fdu.section)+" not found!")
+            self._log.writeLog(__name__, "Master Dark for exposure time "+str(fdu.exptime)+", nreads "+str(fdu.nreads)+", and section "+str(fdu.section)+" not found!", type=fatboyLog.WARNING)
         #5) Check default_master_dark for matching exptime/nreads/section
         defaultMasterDarks = []
         if (self.getOption('default_master_dark', fdu.getTag()) is not None):
@@ -274,7 +305,7 @@ class darkSubtractProcess(fatboyProcess):
             expDiff = None
             masterDark = None
             appendCalib = False
-            masterDarks = self._fdb.getMasterCalibs(obstype="master_dark", nreads=fdu.nreads, section=fdu.section, tag=fdu.getTag())
+            masterDarks = self._fdb.getMasterCalibs(obstype="master_dark", nreads=nreadsMatch, section=fdu.section, tag=fdu.getTag())
             for mdark in masterDarks:
                 if (expDiff is None):
                     #first match
@@ -290,7 +321,7 @@ class darkSubtractProcess(fatboyProcess):
                 #read header and initialize
                 mdark.readHeader()
                 mdark.initialize()
-                if (mdark.nreads == fdu.nreads and mdark.section == fdu.section):
+                if ((ignoreNreads or mdark.nreads == fdu.nreads) and mdark.section == fdu.section):
                     if (expDiff is None):
                         #first match
                         expDiff = abs(mdark.exptime - fdu.exptime)
@@ -303,7 +334,7 @@ class darkSubtractProcess(fatboyProcess):
                         appendCalib = True
             #first check individual darks
             currentDark = None
-            darks = self._fdb.getCalibs(obstype=fatboyDataUnit.FDU_TYPE_DARK, nreads=fdu.nreads, section=fdu.section, tag=fdu.getTag())
+            darks = self._fdb.getCalibs(obstype=fatboyDataUnit.FDU_TYPE_DARK, nreads=nreadsMatch, section=fdu.section, tag=fdu.getTag())
             for dark in darks:
                 if (expDiff is None):
                     #first match
@@ -330,15 +361,25 @@ class darkSubtractProcess(fatboyProcess):
                 #create master dark from darks with closest exp time
                 print("darkSubtractProcess::getCalibs> Using exptime "+str(currentDark.exptime)+" instead.")
                 print("darkSubtractProcess::getCalibs> Creating Master Dark for exposure time "+str(currentDark.exptime)+" and "+str(currentDark.nreads)+" reads...")
-                darks = self._fdb.getCalibs(obstype=fatboyDataUnit.FDU_TYPE_DARK, exptime=currentDark.exptime, nreads=fdu.nreads, section=fdu.section, tag=fdu.getTag())
+                darks = self._fdb.getCalibs(obstype=fatboyDataUnit.FDU_TYPE_DARK, exptime=currentDark.exptime, nreads=currentDark.nreads, section=fdu.section, tag=fdu.getTag())
                 #First recursively process (linearity correction probably)
                 self.recursivelyExecute(darks, prevProc)
                 #convenience method
                 masterDark = self.createMasterDark(fdu, darks)
+                if (masterDark is None):
+                    return calibs
                 masterDark.setHistory('master_dark::'+fdu._id+'::'+str(fdu.exptime), 'yes')
                 self._fdb.appendCalib(masterDark)
                 calibs['masterDark'] = masterDark
                 return calibs
+        if (not ignoreNreads and self.getOption('prompt_for_missing_dark', fdu.getTag()).lower() != "yes"):
+            #Nothing with matching nreads: retry accepting the closest exposure time with any nreads, warning loudly
+            calibs = self.getCalibs(fdu, prevProc, ignoreNreads=True)
+            if ('masterDark' in calibs):
+                md = calibs['masterDark']
+                msg = "No dark with nreads="+str(fdu.nreads)+" for "+fdu.getFullId()+" (exptime "+str(fdu.exptime)+"); SUBSTITUTING dark "+str(md.getFilename())+" (exptime "+str(md.exptime)+", nreads "+str(md.nreads)+").  Check that this is appropriate!"
+                print("\n*** darkSubtractProcess::getCalibs> WARNING: "+msg+" ***\n")
+                self._log.writeLog(__name__, msg, type=fatboyLog.WARNING)
         return calibs
     #end getCalibs
 
@@ -359,15 +400,15 @@ class darkSubtractProcess(fatboyProcess):
             if (self._fdb.getGPUMode()):
                 nm = createNoisemap(masterDark.getData(), ncomb)
             else:
-                nm = sqrt(masterDark.getData()/ncomb)
+                nm = np.sqrt(np.abs(masterDark.getData()/ncomb))
             masterDark.tagDataAs("noisemap", nm)
         #Get this FDU's noisemap
         nm = fdu.getData(tag="noisemap")
-        #Propagate noisemaps.  For subtraction, dz = sqrt(dx^2 + dy^2)
+        #Propagate noisemaps.  For subtraction, dz = np.sqrt(dx^2 + dy^2)
         if (self._fdb.getGPUMode()):
             nm = noisemaps_ds_gpu(fdu.getData(tag="noisemap"), masterDark.getData("noisemap"))
         else:
-            nm = sqrt(fdu.getData(tag="noisemap")**2+masterDark.getData("noisemap")**2)
+            nm = np.sqrt(fdu.getData(tag="noisemap")**2+masterDark.getData("noisemap")**2)
         fdu.tagDataAs("noisemap", nm)
     #end updateNoisemap
 

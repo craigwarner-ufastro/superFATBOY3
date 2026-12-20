@@ -1,0 +1,58 @@
+#EXPERT3 EHR mode (Dharma 50"): 2-D echelle REFERENCE wavelength solution for wavelengthCalibrate (wavecal_echelle_2d = yes).
+#  m*lambda = sum_ij c_ij u^i n^j, u = (y - y_center)/y_scale (y = pixel along the dispersion), n = (m - order_center)/order_scale,
+#  echelle order m = order_zero + order_sign*slitlet (slitlet 1 = m 161 ... slitlet 94 = m 68, as found by findSlitlets with
+#  order_extrapolate = yes; the shift search also tries other order offsets).  Wavelengths in Angstrom (air), line list ThAr_EXPERT.dat.
+#  Joint fit to the ThAr lines of 8 arcs: THAR (mid-night blocks) and THAR_REF on 2019-10-07, 10-10, 10-11 and 11-01
+#  (rectified 2-D frames, one median cut per order): 21272 lines, robust rms 0.062 px.  The nightly solutions agree within 0.01-0.03 px.
+#  THAR_REF lights all 94 orders (9-36 lines in each of the 19 reddest, which THAR does not light); THAR_REF - THAR = +0.01 px.
+order_zero 162
+order_sign -1
+y_center 2048.0
+y_scale 2048.0
+order_center 107.0
+order_scale 40.0
+degree_y 6
+degree_order 5
+#i j c_ij (u^i n^j)
+0 0 613210.927702018
+0 1 -117.37943734074838
+0 2 -28.292540384974828
+0 3 -4.932480492721699
+0 4 -0.5897287484986036
+0 5 -0.6202129727922758
+1 0 -3876.2488552862214
+1 1 -41.00665647408091
+1 2 -11.28776446585399
+1 3 -5.126291718477
+1 4 -1.2283780715530135
+1 5 0.39793094413017865
+2 0 -388.1904578962148
+2 1 -3.480856404576218
+2 2 -1.2586811956165584
+2 3 -4.487253582312836
+2 4 -1.3779246638067295
+2 5 2.4625553943293244
+3 0 -10.696623193806111
+3 1 -2.21181283533729
+3 2 -0.89677243273688
+3 3 4.191856822950497
+3 4 0.3360184563435837
+3 5 -2.4978619106619355
+4 0 -3.2589257746775298
+4 1 -2.6733594495251296
+4 2 -3.384037427784381
+4 3 7.280063689234787
+4 4 5.390111548010795
+4 5 -6.3714797629534505
+5 0 -0.1643976091560422
+5 1 0.5906541735034028
+5 2 -0.7910525575223386
+5 3 -3.305949823260832
+5 4 1.0151114556983316
+5 5 1.4158245140843313
+6 0 0.2645489821462732
+6 1 1.0406539887699626
+6 2 3.322134281286754
+6 3 -4.25299953185282
+6 4 -5.114307818273113
+6 5 4.857987614044422

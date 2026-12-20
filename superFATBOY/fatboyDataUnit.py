@@ -1,3 +1,4 @@
+import numpy as np
 ## @package superFATBOY
 #  Documentation for pipeline.
 #
@@ -43,6 +44,7 @@ class fatboyDataUnit:
     _objectTags = [] #a list of objects that a calibration frame is associated with
     _properties = dict() #Properties defined in XML file, e.g. flattype = "lamp on".  Also data from previous steps
     _gpumode = True #Use GPU
+    _GPU_RELOAD_OBSTYPES = ('master_dark', 'master_flat', 'master_bias', 'master_sky')
     _processHistory = [] #Track processes applied to this fdu
 
     _fdb = None #fatboyDatabase callback
@@ -135,11 +137,11 @@ class fatboyDataUnit:
         for key in list(self._properties):
             if (isinstance(self._properties[key], str) and self._properties[key] == "memory_managed"):
                 #data tag that has been backed up to disk for memory management purposes
-                infile = "temp-fatboy/property_"+key+"_"+self.getFullId()
+                infile = self.getTempdir()+"/property_"+key+"_"+self.getFullId()
                 if (os.access(infile, os.F_OK)):
                     os.unlink(infile)
         if (self.hasProperty('memory_managed') and self.hasProperty('origFilename')):
-            if (self.filename == "temp-fatboy/current_"+self.getFullId()):
+            if (self.filename == self.getTempdir()+"/current_"+self.getFullId()):
                 os.unlink(self.filename)
                 self.filename = self.getProperty('origFilename')
                 self.removeProperty('origFilename')
@@ -244,43 +246,53 @@ class fatboyDataUnit:
         if (self.badPixelMask is None):
             #Create a bad pixel mask with no bad pixels
             #Do not need to save it as class member in this case
-            data = zeros(self._shape, bool)
+            data = np.zeros(self._shape, bool)
             bpmname = "badPixelMasks/BPM-"+str(self.filter)+"-"+str(self.nreads)+"rd-"+str(self._id)
             return fatboyCalib("fatboyDataUnit:getBadPixelMask", fatboyDataUnit.FDU_TYPE_BAD_PIXEL_MASK, self, data=data, tagname=bpmname, log=self._log)
         return self.badPixelMask
     #end getBadPixelMask
 
     ## Get and return data. Only read from disk if necessary.
-    def getData(self, tag=None):
+    def getData(self, tag=None, force_cpu=False):
         if (tag is not None and self.hasProperty(tag)):
             #Asking for data from a specific step -- e.g. preSkySubtraction for use in creating master skies
-            return self.getProperty(tag)
-        if (self._data is None):
+            data = self.getProperty(tag)
+        elif (self._data is None):
             #Read from disk
             t = time.time()
             image = pyfits.open(self.filename)
             self._data = image[self._mef].data
             if (self._data.dtype == 'uint16'):
-                self._data = self._data.astype(int32)
+                self._data = self._data.astype(np.int32)
             if (self.hasHeaderValue('BZERO')):
                 (pname, version) = getPyfitsVersion()
                 if (pname == "astropy" and version < '1.1'):
                     self._data = self._data+self.getHeaderValue('BZERO')
                 elif (version < '3.2'):
                     self._data = self._data+self.getHeaderValue('BZERO')
-                #Always remove BZERO since it is now int32 data
+                #Always remove BZERO since it is now np.int32 data
                 self.removeHeaderKeyword('BZERO')
             if (not self._data.dtype.isnative):
                 #Byteswap
                 self._data = self._data.byteswap()
-                self._data = self._data.newbyteorder('<')
-                self._data.dtype.newbyteorder('<')
+                self._data = self._data.view(self._data.dtype.newbyteorder('<'))
+
+            #In a GPU-mode run, give back what a caller would have had without the disk round trip: data that was on the
+            #GPU when the memory manager paged it out, and master calibrations (dark, flat, bias, sky) re-used
+            #from a previous run, which are CuPy arrays when they are built in memory.
+            if (self._gpumode and hasCuda and self._fdb is not None and self._fdb.getGPUMode()):
+                backToGPU = self.hasProperty('memory_managed_gpu') and self.getProperty('memory_managed_gpu') is True
+                if (self.hasProperty('memory_managed_gpu')):
+                    self.removeProperty('memory_managed_gpu')
+                if (backToGPU or self.obstype in self._GPU_RELOAD_OBSTYPES):
+                    self._data = cp.asarray(self._data)
+
             self._shape = self._data.shape
             self.reformatData() #in case actual data disagrees with header, check to reformat data from (1,2048,2048) to (2048,2048) here too
             image.close()
             if (self.hasProperty('memory_managed') and self.hasProperty('origFilename')):
                 #This was restored from disk
-                if (self.filename == "temp-fatboy/current_"+self.getFullId()):
+                if (self.filename == self.getTempdir()+"/current_"+self.getFullId()):
                     os.unlink(self.filename)
                     self.filename = self.getProperty('origFilename')
                     self.removeProperty('origFilename')
@@ -288,11 +300,18 @@ class fatboyDataUnit:
             if (self._fdb is not None):
                 self._fdb.totalReadDataTime += (time.time()-t)
                 self._fdb.checkMemoryManagement(self) #check memory status
+            data = self._data
+        else:
+            data = self._data
+            
         if (self.getObsType(True) == self.FDU_TYPE_BAD_PIXEL_MASK):
             #bad pixel masks should be type bool
-            if (self._data.dtype != dtype("bool")):
-                self._data = self._data.astype("bool")
-        return self._data
+            if (data.dtype != np.dtype("bool")):
+                data = data.astype("bool")
+
+        if force_cpu and hasattr(data, 'get'):
+            data = data.get()
+        return data
     #end getData
 
     ## return current _filename
@@ -316,13 +335,22 @@ class fatboyDataUnit:
     ## return a header value
     def getHeaderValue(self, key):
         if (key.endswith("_keyword")):
-            if (self._keywords[key] in self._header):
+            if (key in self._keywords and self._keywords[key] in self._header):
                 return self._header[self._keywords[key]]
         else:
             if (key in self._header):
                 return self._header[key]
         return None
     #end getHeaderValue
+
+    ## If the XML defines <param name="mask_keyword" .../> (the header keyword that identifies the slit mask, e.g.
+    ## MASKID for LUCI), add it to a headerVals dict so calibrations (flats, slitmasks, arclamps) are only matched
+    ## when taken with the same mask as this frame.  Does nothing if mask_keyword is not set.  Returns headerVals.
+    def addMaskMatch(self, headerVals):
+        if ('mask_keyword' in self._keywords and self.getHeaderValue('mask_keyword') is not None):
+            headerVals['mask_keyword'] = self.getHeaderValue('mask_keyword')
+        return headerVals
+    #end addMaskMatch
 
     ## Get a value from history
     def getHistory(self, key):
@@ -390,7 +418,7 @@ class fatboyDataUnit:
         return self._medVal
     #end getMedian
 
-    ## Base class returns empty list.  Can be overridden to return a list of fatboyDataUnit (or subclass) representing multiple data extensions.
+    ## Base class returns np.empty list.  Can be overridden to return a list of fatboyDataUnit (or subclass) representing multiple data extensions.
     ## Each should have a different fdu.section value.  For instance, newfirm has 4 detectors or CIRCE has multiple nramps.
     def getMultipleExtensions(self):
         return []
@@ -415,15 +443,14 @@ class fatboyDataUnit:
         if (key in self._properties):
             if (isinstance(self._properties[key], str) and self._properties[key] == "memory_managed"):
                 #data tag that has been backed up to disk for memory management purposes
-                infile = "temp-fatboy/property_"+key+"_"+self.getFullId()
+                infile = self.getTempdir()+"/property_"+key+"_"+self.getFullId()
                 if (os.access(infile, os.F_OK)):
                     image = pyfits.open(infile)
-                    temp = array(image[0].data)
+                    temp = np.array(image[0].data)
                     if (not temp.dtype.isnative):
                         #Byteswap
                         temp = temp.byteswap()
-                        temp = temp.newbyteorder('<')
-                        temp.dtype.newbyteorder('<')
+                        temp = temp.view(temp.dtype.newbyteorder('<'))
                     image.close()
                     del image
                     #Return data here -- do not re-add to properties for memory management purposes
@@ -541,7 +568,7 @@ class fatboyDataUnit:
                         else:
                             #shape = (y, x) = (NAXIS2, NAXIS1)
                             self._shape = (self._header['NAXIS2'], self._header['NAXIS1'])
-                if (shape is None):
+                if (self._shape is None):
                     #Not found in header, now use data
                     temp = pyfits.open(self.filename)
                     self._shape = temp[self._mef].data.shape
@@ -625,9 +652,20 @@ class fatboyDataUnit:
             self._keywords.setdefault('pixscale_keyword', ['PIXSCALE'])
             self._keywords.setdefault('rotpa_keyword', ['ROT_PA', 'ROTPA', 'INSTPA'])
 
-        #Update values in oldheader
+        #Update values in oldheader.  COMMENT/HISTORY/blank cards can repeat, and astropy returns all of them as one
+        #multi-line value that cannot be assigned back (Gemini headers have 4 COMMENT lines), so copy those card by
+        #card, skipping ones this header already has.
+        commentary = ('COMMENT', 'HISTORY', '')
         for key in oldheader:
+            if (key in commentary):
+                continue
             self._header[key] = oldheader[key]
+        if (hasattr(oldheader, 'cards')):
+            existing = set((c.keyword, str(c.value)) for c in self._header.cards if c.keyword in commentary)
+            for card in oldheader.cards:
+                if (card.keyword in commentary and (card.keyword, str(card.value)) not in existing):
+                    self._header.append((card.keyword, card.value), end=True)
+                    existing.add((card.keyword, str(card.value)))
 
         ##Look at _keywords that are lists and find which applies if any
         for key in list(self._keywords):
@@ -679,7 +717,7 @@ class fatboyDataUnit:
         if (key in self._properties):
             if (isinstance(self._properties[key], str) and self._properties[key] == "memory_managed"):
                 #data tag that has been backed up to disk for memory management purposes
-                infile = "temp-fatboy/property_"+key+"_"+self.getFullId()
+                infile = self.getTempdir()+"/property_"+key+"_"+self.getFullId()
                 if (os.access(infile, os.F_OK)):
                     os.unlink(infile)
             del self._properties[key]
@@ -727,24 +765,37 @@ class fatboyDataUnit:
             if (self._log is not None):
                 self._log.writeLog(__name__, "bad pixel mask shape "+str(bpm.shape)+" different from data "+str(self.getData().shape), type=fatboyLog.ERROR)
             return False
+        #Callers (e.g. badPixelMaskProcess) build bpm via createBadPixelMask, which always
+        #returns plain numpy -- match it to this FDU's own data type before combining with it.
+        if (self._gpumode and hasCuda and not isinstance(bpm, cp.ndarray)):
+            bpm = cp.asarray(bpm)
         #Find median of good pixels but do not apply mask to data itself!
+        #This FDU's data may be numpy even in a GPU-mode run (e.g. re-read from disk after an interrupted run),
+        #so match it to bpm's type before combining.
+        def matchBpm(data):
+            if (self._gpumode and hasCuda):
+                if (not isinstance(data, cp.ndarray)):
+                    data = cp.asarray(data)
+            elif (hasattr(data, 'get')):
+                data = data.get()
+            return data
         if (self.hasProperty("median_section_indices") and self.hasProperty("median_section")):
             #Apply median section tagged above to bpm
             section = self.getProperty("median_section_indices")
             bpm = bpm[section[0][0]:section[0][1], section[1][0]:section[1][1]]
             if (self._gpumode):
-                mfmed = gpu_arraymedian(self.getData(tag="median_section")*(1-bpm), nonzero=True, kernel=self._fdb.getParam('median_kernel'))
+                mfmed = gpu_arraymedian(matchBpm(self.getData(tag="median_section"))*(1-bpm), nonzero=True, kernel=self._fdb.getParam('median_kernel'))
             else:
-                mfmed = gpu_arraymedian(self.getData(tag="median_section")*(1-bpm), nonzero=True, kernel=fatboyclib.median)
+                mfmed = gpu_arraymedian(matchBpm(self.getData(tag="median_section"))*(1-bpm), nonzero=True, kernel=fatboyclib.median)
             print("fatboyDataUnit::renormalize> Using BPM and median section "+str(self.getProperty("median_section_indices"))+"; median="+str(mfmed))
             if (self._log is not None):
                 self._log.writeLog(__name__, "Using BPM and median section "+str(self.getProperty("median_section_indices"))+"; median="+str(mfmed))
         else:
             #Default case
             if (self._gpumode):
-                mfmed = gpu_arraymedian(self.getData()*(1-bpm), nonzero=True, kernel=self._fdb.getParam('median_kernel'))
+                mfmed = gpu_arraymedian(matchBpm(self.getData())*(1-bpm), nonzero=True, kernel=self._fdb.getParam('median_kernel'))
             else:
-                mfmed = gpu_arraymedian(self.getData()*(1-bpm), nonzero=True, kernel=fatboyclib.median)
+                mfmed = gpu_arraymedian(matchBpm(self.getData())*(1-bpm), nonzero=True, kernel=fatboyclib.median)
         #Do NOT update data - just set history with normalization value
         self.setHistory('renormalized_bpm', mfmed)
         return True
@@ -770,7 +821,7 @@ class fatboyDataUnit:
         fileprefix = str(fileprefix[fileprefix.rfind('/')+1:]) #convert from unicode to str if necessary!
         if (groupType == 'manual'):
             self._id = fileprefix
-        elif (groupType == 'keyword' and keyword is not None and os.access(self.filename, OS.F_OK)):
+        elif (groupType == 'keyword' and keyword is not None and os.access(self.filename, os.F_OK)):
             if (keyword in self._header):
                 self._id = fileprefix+'_'+str(self._header[keyword]).replace(' ','_')
             else:
@@ -827,8 +878,18 @@ class fatboyDataUnit:
 
     ## set a property
     def setProperty(self, key, value):
+        #nslits is often computed as slitmask.max(); a slitmask reloaded from disk can be float32
+        if key == "nslits" and value is not None:
+            value = int(value)
         self._properties[key] = value
     #end setProperty
+
+    ## Temp dir of the database this FDU belongs to (where data and properties are paged out to free memory)
+    def getTempdir(self):
+        if (self._fdb is not None):
+            return self._fdb._tempdir
+        return "temp-fatboy"
+    #end getTempdir
 
     ## set relative offset arcsec boolean
     def setRelOffset(self, value):
@@ -931,7 +992,7 @@ class fatboyDataUnit:
                 self._header[self._keywords['obstype_keyword']] = self.obstype
     #end setType
 
-    #Tag an array as data saved at a particular step
+    #Tag an np.array as data saved at a particular step
     def tagDataAs(self, tagname, data=None):
         if (data is None):
             #tag current data
@@ -944,8 +1005,7 @@ class fatboyDataUnit:
             if (not data.dtype.isnative):
                 #Byteswap
                 data = data.byteswap()
-                data = data.newbyteorder('<')
-                data.dtype.newbyteorder('<')
+                data = data.view(data.dtype.newbyteorder('<'))
             self.setProperty(tagname, data)
     #end tagDataAs
 
@@ -1004,7 +1064,7 @@ class fatboyDataUnit:
     def updateFilenames(self):
         if (not self.hasHistory('origFilename')):
             #First time this method is called.  Current filename is still original filename
-            #Create empty list of previous filenames which will later be appended
+            #Create np.empty list of previous filenames which will later be appended
             self.setHistory('origFilename', self.filename)
             self.setHistory('previousFilenames', [])
         else:
@@ -1022,7 +1082,7 @@ class fatboyDataUnit:
                 #Update multiple properties from a MEF
                 for j in range(len(tag)):
                     if (len(image) > j+1):
-                        #Assume empty data in primary extension
+                        #Assume np.empty data in primary extension
                         if (tag[j] in image[j+1].header):
                             #tagname is written to header, tag as this name
                             self.tagDataAs(image[j+1].header[tag[j]], data=image[j+1].data)
@@ -1049,8 +1109,8 @@ class fatboyDataUnit:
         if (not self._data.dtype.isnative):
             #Byteswap
             self._data = self._data.byteswap()
-            self._data = self._data.newbyteorder('<')
-            self._data.dtype.newbyteorder('<')
+            self._data = self._data.view(self._data.dtype.newbyteorder('<'))
+
         if (headerTag is not None):
             self.setProperty(headerTag, image[0].header)
         else:
@@ -1068,10 +1128,10 @@ class fatboyDataUnit:
     def writeAndForgetTaggedData(self):
         #Check properties dict for arrays of tagged data
         for key in list(self._properties):
-            if (isinstance(self._properties[key], ndarray)):
+            if (isinstance(self._properties[key], np.ndarray)):
                 #Keep smaller arrays in memory, only need to free up memory from large arrays
                 if (self._properties[key].size > 512*512 and self._properties[key].dtype != bool):
-                    outfile = "temp-fatboy/property_"+key+"_"+self.getFullId()
+                    outfile = self.getTempdir()+"/property_"+key+"_"+self.getFullId()
                     if (os.access(outfile, os.F_OK)):
                         #Property could have changed -- e.g. cleanFrame 7/20/21
                         os.unlink(outfile)
@@ -1123,32 +1183,37 @@ class fatboyDataUnit:
         filename = self.filename
         if (not os.access(filename, os.F_OK) and self.hasHistory('sourceFilename')):
             filename = self.getHistory('sourceFilename')
+        
+        data = self.getData(tag=tag)
+        if (hasCuda and isinstance(data, cp.ndarray)):
+            data = data.get()
+
         if (not os.access(filename, os.F_OK)):
             #source file does not exist -- can happen in DFP
-            dt = self.getData(tag=tag).dtype
-            if (self.getObsType(True) == self.FDU_TYPE_BAD_PIXEL_MASK or self.getData(tag=tag).dtype == 'bool'):
+            dt = data.dtype
+            if (self.getObsType(True) == self.FDU_TYPE_BAD_PIXEL_MASK or data.dtype == bool):
                 #Convert to 8 bit unsigned int for bad pixel mask since FITS doesn't support bool
-                dt = uint8
+                dt = np.uint8
             updateHeaderEntry(self._header, 'FILENAME', outfile)
             if (outfile.rfind('/') != -1):
                 updateHeaderEntry(self._header, 'FILENAME', outfile[outfile.rfind('/')+1:])
-            return write_fits_file(outfile, self.getData(tag=tag), dtype=dt, header=self._header, headerExt=headerExt, log=self._log)
+            return write_fits_file(outfile, data, dtype=dt, header=self._header, headerExt=headerExt, log=self._log)
         try:
             image = pyfits.open(filename)
             if (self.getObsType(True) == self.FDU_TYPE_BAD_PIXEL_MASK):
                 #Convert to 8 bit unsigned int for bad pixel mask since FITS doesn't support bool
-                image[self._mef].data = self.getData(tag=tag).astype(uint8)
-            elif (self.getData(tag=tag).dtype == 'bool'):
+                image[self._mef].data = data.astype(np.uint8)
+            elif (data.dtype == bool):
                 #Convert to 8 bit unsigned int for bad pixel mask since FITS doesn't support bool
-                image[self._mef].data = self.getData(tag=tag).astype(uint8)
-            elif (self.getData(tag=tag).dtype == 'int64'):
+                image[self._mef].data = data.astype(np.uint8)
+            elif (data.dtype == np.int64):
                 #Convert to 32 bit int before saving
-                image[self._mef].data = self.getData(tag=tag).astype(int32)
-            elif (self.getData(tag=tag).dtype == 'float64'):
-                #Convert to 32 bit int before saving
-                image[self._mef].data = self.getData(tag=tag).astype(float32)
+                image[self._mef].data = data.astype(np.int32)
+            elif (data.dtype == np.float64):
+                #Convert to 32 bit float before saving
+                image[self._mef].data = data.astype(np.float32)
             else:
-                image[self._mef].data = self.getData(tag=tag)
+                image[self._mef].data = data
             #update header
             updateHeader(image[0].header, self._header)
             updateHeaderEntry(image[0].header, 'FILENAME', outfile)
@@ -1178,8 +1243,11 @@ class fatboyDataUnit:
             return
         if (os.access(outfile, os.F_OK)):
             os.unlink(outfile)
+        #Remember whether the data lived on the GPU, so paging it out is invisible to callers:
+        #getData() puts it back on the GPU when it is read from disk again.
+        self.setProperty('memory_managed_gpu', bool(hasCuda and isinstance(self._data, cp.ndarray)))
         self.writeTo(outfile)
-        if (self.filename != "temp-fatboy/current_"+self.getFullId()):
+        if (self.filename != self.getTempdir()+"/current_"+self.getFullId()):
             self.setProperty('origFilename', self.filename)
         self.setProperty('memory_managed', True)
         self.filename = outfile

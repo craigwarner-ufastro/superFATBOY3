@@ -1,9 +1,9 @@
 from superFATBOY.fatboyProcess import fatboyProcess
 from superFATBOY.fatboyLog import fatboyLog
 from superFATBOY.fatboyLibs import *
-from numpy import *
 import numpy as np
-import os, time
+import os
+import time
 
 class sinfoniCalcLinearityProcess(fatboyProcess):
     _modeTags = ["sinfoni"]
@@ -64,9 +64,9 @@ class sinfoniCalcLinearityProcess(fatboyProcess):
                 exptimes.append(float(lin_frames[j].exptime))
                 counts.append(lin_frames[j].getMedian())
 
-        exptimes = array(exptimes, dtype=float32)
-        counts = array(counts, dtype=float32)
-        slp = (counts/exptimes).mean() #Find mean slope
+        exptimes = np.array(exptimes, dtype=np.float32)
+        counts = np.array(counts, dtype=np.float32)
+        slp = np.mean(counts/exptimes) #Find mean slope
         yout = slp*exptimes #mean slope * exptime is expected counts
         # "A parabolic fit of the product of DIT (i) × mean, as a function of med_dit(i), is performed."
         # => fit_order = 2 is default
@@ -85,7 +85,7 @@ class sinfoniCalcLinearityProcess(fatboyProcess):
             return True
 
         #Call get calibs to return dict() of calibration frames.
-        #For sinfoniLinearity, this dict should have one entry 'linearityCoeffs' which is an FDU with a 3D array N x M x order
+        #For sinfoniLinearity, this dict should have one entry 'linearityCoeffs' which is an FDU with a 3D np.array N x M x order
         calibs = self.getCalibs(fdu, prevProc)
         if (not 'linearity_coeffs' in calibs or not 'fduList' in calibs):
             #Failed to obtain coeffs
@@ -146,7 +146,8 @@ class sinfoniCalcLinearityProcess(fatboyProcess):
                     if (lamp.hasProperty("lamp_type")):
                         #this FDU already has lamp_type set
                         continue
-                    print(lamp.getFullId(), lampoff, lampoffVal, str(lamp.getHeaderValue(lampoff)), "========")
+                    if (self._fdb._verbosity == fatboyLog.VERBOSE):
+                        print(lamp.getFullId(), lampoff, lampoffVal, str(lamp.getHeaderValue(lampoff)), "========")
                     if (str(lamp.getHeaderValue(lampoff)) == lampoffVal):
                         lamp.setProperty("lamp_type", "lamp_off")
                     else:

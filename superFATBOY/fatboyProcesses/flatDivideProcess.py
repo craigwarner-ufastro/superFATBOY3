@@ -1,6 +1,12 @@
+try:
+    import cupy as cp
+except ImportError:
+    cp = None
+import numpy as np
 from superFATBOY.fatboyCalib import fatboyCalib
 from superFATBOY.fatboyDataUnit import fatboyDataUnit
 from superFATBOY.fatboyLibs import *
+from superFATBOY.fatboyImage import fatboyImage
 from superFATBOY.fatboyLog import fatboyLog
 from superFATBOY.fatboyProcess import fatboyProcess
 from superFATBOY import gpu_imcombine, imcombine
@@ -79,7 +85,7 @@ class flatDivideProcess(fatboyProcess):
             #If output written to disk, update FITS file with difference
             if (mffilename is not None):
                 mflat = pyfits.open(mffilename, "update")
-                mflat[onFlats[0]._mef].data = data
+                mflat[onFlats[0]._mef].data = cp.asnumpy(data)
                 mflat.verify('silentfix')
                 mflat.flush()
                 mflat.close()
@@ -313,9 +319,11 @@ class flatDivideProcess(fatboyProcess):
             else:
                 fatboy_mod = get_fatboy_mod()
             divArrays = fatboy_mod.get_function("divideArrays_float")
-            divArrays(drv.InOut(image), drv.In(flat), int32(image.size), grid=(blocks,1), block=(block_size,1,1))
+            image_gpu = gpuInOut(image)
+            divArrays((blocks,1), (block_size,1,1), (image_gpu, cp.asarray(flat), np.int32(image.size)))
+            gpuSyncBack(image, image_gpu)
         else:
-            #find points where flat is zero and set them to 1 to avoid divideByZeroException
+            #find points np.where flat is zero and set them to 1 to avoid divideByZeroException
             flatzeros = flat == 0
             flat[flatzeros] = 1
             image /= flat

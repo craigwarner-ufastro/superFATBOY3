@@ -1,3 +1,8 @@
+try:
+    import cupy as cp
+except ImportError:
+    cp = None
+import numpy as np
 from superFATBOY.fatboyDataUnit import fatboyDataUnit
 from superFATBOY.fatboyImage import fatboyImage
 from superFATBOY.fatboyLibs import *
@@ -15,6 +20,11 @@ class flatDivideSpecProcess(fatboyProcess):
     def createMasterFlat(self, fdu, flats, properties):
         masterFlat = None
         mffilename = None
+        if (len(flats) == 0):
+            #every flat was discarded while being processed (e.g. missing dark)
+            print("flatDivideSpecProcess::createMasterFlat> ERROR: No usable flats left for "+fdu.getFullId()+" (all were discarded while processing).  Check the flat frames and their dark subtraction.")
+            self._log.writeLog(__name__, "No usable flats left for "+fdu.getFullId()+" (all were discarded while processing)", type=fatboyLog.ERROR)
+            return None
         flatmethod = properties['flat_method']
         #use flats[0] for filter in case this is a flat for a different filter than the fdu
         mfname = "masterFlats/mflat-"+str(flatmethod)+"-"+str(flats[0].filter).replace(" ","_")+"-"+str(flats[0]._id)
@@ -102,14 +112,14 @@ class flatDivideSpecProcess(fatboyProcess):
             if (self._fdb.getGPUMode()):
                 nm = noisemaps_mflat_dome_on_off_gpu(data, offData, ncomb1, ncomb2)
             else:
-                nm = sqrt(abs(data/ncomb1)+abs(offData/ncomb2))
+                nm = np.sqrt(np.abs(data/ncomb1)+np.abs(offData/ncomb2))
             #Now subtract off flats
             data -= offData
             offData = None #free memory
             #If output written to disk, update FITS file with difference
             if (mffilename is not None):
                 mflat = pyfits.open(mffilename, "update")
-                mflat[onFlats[0]._mef].data = data
+                mflat[onFlats[0]._mef].data = cp.asnumpy(data)
                 mflat.verify('silentfix')
                 mflat.flush()
                 mflat.close()
@@ -126,7 +136,7 @@ class flatDivideSpecProcess(fatboyProcess):
             if (self._fdb.getGPUMode()):
                 nm = createNoisemap(masterFlat.getData(), ncomb)
             else:
-                nm = sqrt(abs(masterFlat.getData()/ncomb))
+                nm = np.sqrt(np.abs(masterFlat.getData()/ncomb))
             masterFlat.tagDataAs("noisemap", nm)
         else:
             print("flatDivideSpecProcess::createMasterFlat> Error: invalid flat_method: "+flatmethod)
@@ -362,9 +372,11 @@ class flatDivideSpecProcess(fatboyProcess):
             else:
                 fatboy_mod = get_fatboy_mod()
             divArrays = fatboy_mod.get_function("divideArrays_float")
-            divArrays(drv.InOut(image), drv.In(flat), int32(image.size), grid=(blocks,1), block=(block_size,1,1))
+            image_gpu = gpuInOut(image)
+            divArrays((blocks,1), (block_size,1,1), (image_gpu, cp.asarray(flat), np.int32(image.size)))
+            gpuSyncBack(image, image_gpu)
         else:
-            #find points where flat is zero and set them to 1 to avoid divideByZeroException
+            #find points np.where flat is zero and set them to 1 to avoid divideByZeroException
             flatzeros = flat == 0
             flat[flatzeros] = 1
             image /= flat
@@ -405,6 +417,7 @@ class flatDivideSpecProcess(fatboyProcess):
         #Look for matching grism_keyword, specmode, and flat_method
         headerVals = dict()
         headerVals['grism_keyword'] = fdu.grism
+        fdu.addMaskMatch(headerVals)
 
         #If flat_selection == object_keyword, look for flats that have OBJECT keyword matching that of fdu
         if (self.getOption('flat_selection').lower() == "object_keyword"):
@@ -556,15 +569,64 @@ class flatDivideSpecProcess(fatboyProcess):
         return calibs
     #end getCalibs
 
+    def unflattenFaintSlitlets(self, masterFlat, slitmask, nslits, minSnr, fdu):
+        """flat_min_order_snr: set the normalized flat to 1 in slitlets/orders whose flat signal-to-noise is below minSnr,
+        so that they are not divided by noise (e.g. blue echelle orders a tungsten lamp barely lights).
+
+        The per-pixel noise of each slitlet is 1.4826 x median|first difference along the dispersion|/sqrt(2) (a flat
+        is smooth along the dispersion); the normalized median is 1, so S/N = 1/noise.  Slitlets with fewer than 100
+        usable pixel pairs are skipped.  Each change is logged as a WARNING and a summary line is added to the run
+        summary; the master flat is updated in place (GPU or CPU data).
+
+        Args:
+            masterFlat: normalized master flat.  slitmask: slitmask calib.  nslits: number of slitlets.
+            minSnr: threshold.  fdu: frame being processed (for logging).
+        """
+        data = masterFlat.getData()
+        onGPU = type(data).__module__.startswith("cupy")
+        flat = cp.asnumpy(data) if onGPU else np.asarray(data)
+        smask = slitmask.getData()
+        if (type(smask).__module__.startswith("cupy")):
+            smask = cp.asnumpy(smask)
+        axis = 0 if (masterFlat.dispersion == masterFlat.DISPERSION_VERTICAL) else 1
+        dflat = np.abs(np.diff(flat, axis=axis))
+        both = np.diff(smask, axis=axis) == 0
+        smaskd = smask[:-1,:] if (axis == 0) else smask[:,:-1]
+        faint = []
+        for j in range(nslits):
+            b = both*(smaskd == j+1)
+            if (b.sum() < 100):
+                continue
+            noise = 1.4826*np.median(dflat[b])/math.sqrt(2)
+            snr = 1./noise if (noise > 0) else 1.e9
+            if (snr < minSnr):
+                faint.append((j, snr))
+        if (len(faint) == 0):
+            return
+        for (j, snr) in faint:
+            slit = (smask == j+1)
+            if (onGPU):
+                data[cp.asarray(slit)] = 1
+            else:
+                data[slit] = 1
+            print("flatDivideSpecProcess::normalizeFlat> WARNING: Slitlet "+str(j+1)+" of "+masterFlat._id+" has flat S/N "+formatNum(snr)+" per pixel, below flat_min_order_snr = "+str(minSnr)+": its flat is set to 1 (not flat fielded).")
+            self._log.writeLog(__name__, "Slitlet "+str(j+1)+" of "+masterFlat._id+" has flat S/N "+formatNum(snr)+" per pixel, below flat_min_order_snr = "+str(minSnr)+": its flat is set to 1 (not flat fielded).", type=fatboyLog.WARNING)
+        masterFlat.updateData(data)
+        try:
+            self._shortlog.reportLine(self._pname, fdu.getFullId(), str(len(faint))+" slitlet(s) with flat S/N < "+str(minSnr)+" not flat fielded: "+", ".join([str(j+1) for (j, snr) in faint]), status="warn")
+        except Exception:
+            pass
+    #end unflattenFaintSlitlets
+
     #Renormalize master flat to median value of 1 (and for each slitlet/order in MOS/IFU data)
     def normalizeFlat(self, masterFlat, fdu, prevProc, calibs):
         print("flatDivideSpecProcess::normalizeFlat> Normalizing master flat "+masterFlat._id)
         self._log.writeLog(__name__, "Normalizing master flat "+masterFlat._id)
         #Get options
-        lowThresh = int(self.getOption("flat_low_thresh", fdu.getTag()))
-        lowReplace = int(self.getOption("flat_low_replace", fdu.getTag()))
-        hiThresh = int(self.getOption("flat_hi_thresh", fdu.getTag()))
-        hiReplace = int(self.getOption("flat_hi_replace", fdu.getTag()))
+        lowThresh = float(self.getOption("flat_low_thresh", fdu.getTag()))
+        lowReplace = float(self.getOption("flat_low_replace", fdu.getTag()))
+        hiThresh = float(self.getOption("flat_hi_thresh", fdu.getTag()))
+        hiReplace = float(self.getOption("flat_hi_replace", fdu.getTag()))
 
         if (fdu._specmode == fdu.FDU_TYPE_LONGSLIT):
             medVal = masterFlat.getMedian()
@@ -621,7 +683,7 @@ class flatDivideSpecProcess(fatboyProcess):
                     return
                 slitmask = calibs['slitmask']
             if (not slitmask.hasProperty("nslits")):
-                slitmask.setProperty("nslits", slitmask.getData().max())
+                slitmask.setProperty("nslits", int(slitmask.getData().max()))
             nslits = int(slitmask.getProperty("nslits"))
             if (self._fdb.getGPUMode()):
                 #Divide and replace low/high pixels on GPU
@@ -644,14 +706,14 @@ class flatDivideSpecProcess(fatboyProcess):
                     slit = slitmask.getData() == (j+1)
                     medVal = arraymedian(data[slit], nonzero=True, kernel=kernel)
                     data[slit] /= medVal
-                    #Replace low/hig pixels
+                    #Replace low/high pixels (index the full array: data[slit][b] = x writes to a copy)
                     if (lowThresh != 0):
-                        b = (data[slit] < lowThresh)
-                        data[slit][b] = lowReplace
+                        b = slit & (data < lowThresh)
+                        data[b] = lowReplace
                         nlo += b.sum()
                     if (hiThresh != 0):
-                        b = (data[slit] < hiThresh)
-                        data[slit][b] = hiReplace
+                        b = slit & (data > hiThresh)
+                        data[b] = hiReplace
                         nhi += b.sum()
                     key = 'NORMAL'
                     if (j+1 < 10):
@@ -666,11 +728,14 @@ class flatDivideSpecProcess(fatboyProcess):
                     self._log.writeLog(__name__, "Replaced "+str(nlo)+" pixels below "+str(lowThresh))
                 if (hiThresh != 0):
                     print("flatDivideSpecProcess::normalizeFlat> Replaced "+str(nhi)+" pixels above "+str(hiThresh))
-                    self._log.writeLog(__name__, "Replaced "+str(nhi)+" pixels below "+str(hiThresh))
+                    self._log.writeLog(__name__, "Replaced "+str(nhi)+" pixels above "+str(hiThresh))
                 #update FDU and noisemap
                 masterFlat.updateData(data)
                 if (masterFlat.hasProperty("noisemap")):
                     masterFlat.tagDataAs("noisemap", nm)
+            minSnr = float(self.getOption("flat_min_order_snr", fdu.getTag()))
+            if (minSnr > 0):
+                self.unflattenFaintSlitlets(masterFlat, slitmask, nslits, minSnr, fdu)
         #Set property normalized = True
         masterFlat.setProperty("normalized", True)
         outdir = str(self._fdb.getParam("outputdir", fdu.getTag()))
@@ -702,9 +767,15 @@ class flatDivideSpecProcess(fatboyProcess):
         self._options.setdefault('flat_lamp_off_header_value', 'OFF')
         self._optioninfo.setdefault('flat_lamp_off_header_value', 'If flat_lamp_off_files is a FITS keyword, value for off flats')
         self._options.setdefault('flat_low_thresh', '0')
+        self._optioninfo.setdefault('flat_low_thresh', 'Pixels of the normalized flat (per slitlet for MOS) below this\nvalue are replaced by flat_low_replace, e.g. 0.3 so dim slit-edge\nrows are not amplified by flat division.  0 = off')
         self._options.setdefault('flat_low_replace', '1')
+        self._optioninfo.setdefault('flat_low_replace', 'Value for normalized flat pixels below flat_low_thresh')
+        self._options.setdefault('flat_min_order_snr', '0')
+        self._optioninfo.setdefault('flat_min_order_snr', 'MOS/IFU/echelle: a slitlet or order whose normalized flat has a per-pixel signal-to-noise\nbelow this (measured from differences along the dispersion direction) gets a flat of 1,\nso it is not divided by noise, with a warning.  0 = off.  E.g. blue echelle orders that a\ntungsten lamp barely lights.')
         self._options.setdefault('flat_hi_thresh', '0')
+        self._optioninfo.setdefault('flat_hi_thresh', 'Pixels of the normalized flat above this value are replaced by\nflat_hi_replace.  0 = off')
         self._options.setdefault('flat_hi_replace', '1')
+        self._optioninfo.setdefault('flat_hi_replace', 'Value for normalized flat pixels above flat_hi_thresh')
         self._options.setdefault('flat_selection', 'all')
         self._optioninfo.setdefault('flat_selection', 'all | object_keyword')
         self._options.setdefault('normalize_flat', 'yes')
@@ -725,16 +796,16 @@ class flatDivideSpecProcess(fatboyProcess):
             if (self._fdb.getGPUMode()):
                 nm = createNoisemap(masterFlat.getData(), ncomb)
             else:
-                nm = sqrt(masterFlat.getData()/ncomb)
+                nm = np.sqrt(np.abs(masterFlat.getData()/ncomb))
             masterFlat.tagDataAs("noisemap", nm)
         #Get this FDU's noisemap
         nm = fdu.getData(tag="noisemap")
-        #Propagate noisemaps.  For division dz/z = sqrt((dx/x)^2 + (dy/y)^2)
+        #Propagate noisemaps.  For division dz/z = np.sqrt((dx/x)^2 + (dy/y)^2)
         if (self._fdb.getGPUMode()):
             #noisemaps_fd_gpu(fd_image, pre-fd_noisemap, pre-fd_image, mflat noisemap, mflat
             nm = noisemaps_fd_gpu(fdu.getData(), fdu.getData(tag="noisemap"), fdu.getData("cleanFrame"), masterFlat.getData("noisemap"), masterFlat.getData())
         else:
-            nm = abs(fdu.getData())*sqrt(fdu.getData(tag="noisemap")**2/fdu.getData("cleanFrame")**2 + masterFlat.getData("noisemap")**2/masterFlat.getData()**2)
+            nm = np.abs(fdu.getData())*np.sqrt(fdu.getData(tag="noisemap")**2/fdu.getData("cleanFrame")**2 + masterFlat.getData("noisemap")**2/masterFlat.getData()**2)
             nm[fdu.getData("cleanFrame") == 0] = 0
             nm[masterFlat.getData() == 0] = 0
         fdu.tagDataAs("noisemap", nm)

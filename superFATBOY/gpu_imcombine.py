@@ -4,20 +4,15 @@ try:
     if (not superFATBOY.gpuEnabled()):
         hasCuda = False
     else:
-        import pycuda.driver as drv
-        import pycuda.tools
-        if (not superFATBOY.threaded()):
-            #If not threaded mode, import autoinit.  Otherwise assume context exists.
-            #Code will crash if in threaded mode and context does not exist.
-            import pycuda.autoinit
-        from pycuda.compiler import SourceModule
+        import cupy as cp
+        # We might not need autoinit, CuPy handles it
 except Exception:
-    print("gpu_imcombine> WARNING: PyCUDA not installed!")
+    print("gpu_imcombine> WARNING: CuPy not installed!")
     hasCuda = False
     superFATBOY.setGPUEnabled(False)
 
-# frames = array of fits filenames or one ASCII file containing a list of
-#       filenames or an array of FDUs
+# frames = np.array of fits filenames or one ASCII file containing a list of
+#       filenames or an np.array of FDUs
 # method = 'median', 'mean', 'max', 'min', or 'sum'
 # outfile = filename of output FITS file
 # reject = rejection type if using method = 'mean'
@@ -29,7 +24,7 @@ except Exception:
 from .gpu_arraymedian import gpu_arraymedian
 from .fatboyDataUnit import *
 import sys
-from numpy import *
+import numpy as np
 
 blocks = 2048*4
 block_size = 512
@@ -44,63 +39,57 @@ MODE_FDU_DIFF_PAIRING = 5 #for CIRCE data twilight flats
 def get_mod():
     mod = None
     if (hasCuda and superFATBOY.gpuEnabled()):
-        mod = SourceModule("""
+        mod = cp.RawModule(code=r"""
+        extern "C" {
         __global__ void multArrVector_float(float *data, float *factor, int stride)
         {
           const int i = (blockIdx.y * gridDim.x + blockIdx.x) * blockDim.x + threadIdx.x;
-          //const int i = blockDim.x*blockIdx.x + threadIdx.x;
           data[i] *= factor[i%stride];
         }
 
         __global__ void multArrVector_int(int *data, int *factor, int stride)
         {
           const int i = (blockIdx.y * gridDim.x + blockIdx.x) * blockDim.x + threadIdx.x;
-          //const int i = blockDim.x*blockIdx.x + threadIdx.x;
           data[i] *= factor[i%stride];
         }
 
         __global__ void multArrVector_double(double *data, double *factor, int stride)
         {
           const int i = (blockIdx.y * gridDim.x + blockIdx.x) * blockDim.x + threadIdx.x;
-          //const int i = blockDim.x*blockIdx.x + threadIdx.x;
           data[i] *= factor[i%stride];
         }
 
         __global__ void multArrVector_long(long *data, long *factor, int stride)
         {
           const int i = (blockIdx.y * gridDim.x + blockIdx.x) * blockDim.x + threadIdx.x;
-          //const int i = blockDim.x*blockIdx.x + threadIdx.x;
           data[i] *= factor[i%stride];
         }
 
         __global__ void subArrVector_float(float *data, float *factor, int stride)
         {
           const int i = (blockIdx.y * gridDim.x + blockIdx.x) * blockDim.x + threadIdx.x;
-          //const int i = blockDim.x*blockIdx.x + threadIdx.x;
           data[i] -= factor[i%stride];
         }
 
         __global__ void subArrVector_int(int *data, int *factor, int stride)
         {
           const int i = (blockIdx.y * gridDim.x + blockIdx.x) * blockDim.x + threadIdx.x;
-          //const int i = blockDim.x*blockIdx.x + threadIdx.x;
           data[i] -= factor[i%stride];
         }
 
         __global__ void subArrVector_double(double *data, double *factor, int stride)
         {
           const int i = (blockIdx.y * gridDim.x + blockIdx.x) * blockDim.x + threadIdx.x;
-          //const int i = blockDim.x*blockIdx.x + threadIdx.x;
           data[i] -= factor[i%stride];
         }
 
         __global__ void subArrVector_long(long *data, long *factor, int stride)
         {
           const int i = (blockIdx.y * gridDim.x + blockIdx.x) * blockDim.x + threadIdx.x;
-          //const int i = blockDim.x*blockIdx.x + threadIdx.x;
           data[i] -= factor[i%stride];
         }
-       """)
+        }
+       """, options=("--fmad=false",))
     return mod
 #end get_mod()
 
@@ -117,7 +106,42 @@ def space(x):
 
 nx = 64
 
-def imcombine(frames, outfile=None, expmask=None, method='median', reject='none', lsigma=3, hsigma=3, weight='none', lthreshold=None, hthreshold=None, scale='none', zero='none', nlow=0, nhigh=0, mclip='mean', qsfile=None, nonzero=False, even=True, inmask=None, expkey='EXP_TIME', niter=5, log=None, mef=0, outtype=float32, mode=None, returnHeader=False, dataTag=None):
+#Mean of data within [lthreshold, hthreshold] (either may be None), excluding zeros if nonzero.
+#Same selection as CPU imcombine's mean for zero/scale/weight = mean.
+def gpumean(data, lthreshold=None, hthreshold=None, nonzero=False):
+    d = cp.asarray(data, dtype=cp.float64)
+    b = cp.ones(d.shape, dtype=bool)
+    if (lthreshold is not None):
+        b &= (d >= lthreshold)
+    if (hthreshold is not None):
+        b &= (d <= hthreshold)
+    if (nonzero):
+        b &= (d != 0)
+    nb = int(b.sum())
+    if (nb == 0):
+        return 0.
+    return float(d[b].sum()/nb)
+#end gpumean
+
+#Sample standard deviation (ddof=1) of the same selection as gpumean, about the given mean
+def gpustd(data, mean=None, lthreshold=None, hthreshold=None, nonzero=False):
+    d = cp.asarray(data, dtype=cp.float64)
+    b = cp.ones(d.shape, dtype=bool)
+    if (lthreshold is not None):
+        b &= (d >= lthreshold)
+    if (hthreshold is not None):
+        b &= (d <= hthreshold)
+    if (nonzero):
+        b &= (d != 0)
+    nb = int(b.sum())
+    if (nb < 2):
+        return 0.
+    if (mean is None):
+        mean = d[b].sum()/nb
+    return float(cp.sqrt(((d[b]-mean)**2).sum()/(nb-1)))
+#end gpustd
+
+def imcombine(frames, outfile=None, expmask=None, method='median', reject='none', lsigma=3, hsigma=3, weight='none', lthreshold=None, hthreshold=None, scale='none', zero='none', nlow=0, nhigh=0, mclip='mean', qsfile=None, nonzero=False, even=True, inmask=None, expkey='EXP_TIME', niter=5, log=None, mef=0, outtype=np.float32, mode=None, returnHeader=False, dataTag=None):
     t = time.time()
     _verbosity = fatboyLog.NORMAL
     if (isinstance(frames, str) and os.access(frames, os.F_OK)):
@@ -150,7 +174,7 @@ def imcombine(frames, outfile=None, expmask=None, method='median', reject='none'
         mode = MODE_FITS
         if (isinstance(frames[0], str)):
             mode = MODE_FITS
-        elif (isinstance(frames[0], ndarray)):
+        elif (isinstance(frames[0], np.ndarray)):
             mode = MODE_RAW
         elif (isinstance(frames[0], fatboyDataUnit)):
             mode = MODE_FDU
@@ -204,14 +228,14 @@ def imcombine(frames, outfile=None, expmask=None, method='median', reject='none'
     origsz = data.shape
     csize = origsz[0]//chunks
     totcols = origsz[0]
-    out = empty(origsz, outtype)
+    out = cp.empty(origsz, outtype)
     if (expmask is not None):
-        exp = empty(origsz, outtype)
+        exp = cp.empty(origsz, outtype)
         exptimes = []
-    w = ones(nframes, outtype)
-    zpts = zeros(nframes, outtype)
-    scl = ones(nframes, outtype)
-    inp = empty((csize, origsz[1], nframes), outtype)
+    w = cp.ones(nframes, outtype)
+    zpts = cp.zeros(nframes, outtype)
+    scl = cp.ones(nframes, outtype)
+    inp = cp.empty((csize, origsz[1], nframes), outtype)
     mm = []
     del data
 
@@ -225,7 +249,7 @@ def imcombine(frames, outfile=None, expmask=None, method='median', reject='none'
         nonzero = True
     elif (isinstance(inmask, fatboyDataUnit)):
         inmask = inmask.getData()
-    elif (not isinstance(inmask, ndarray)):
+    elif (not isinstance(inmask, np.ndarray)):
         inmask = None
     else:
         nonzero = True
@@ -295,7 +319,7 @@ def imcombine(frames, outfile=None, expmask=None, method='median', reject='none'
         if (j == chunks-1 and chunks*csize != totcols):
             endpos = totcols
             startpos = j*csize
-            inp = empty((endpos-j*csize, origsz[1], nframes), outtype)
+            inp = cp.empty((endpos-j*csize, origsz[1], nframes), outtype)
             csize = endpos-startpos
         else:
             endpos = (j+1)*csize
@@ -497,15 +521,15 @@ def imcombine(frames, outfile=None, expmask=None, method='median', reject='none'
 
             ttt = time.time()
             if (mode == MODE_FITS):
-                inp[:,:,l] = mm[l][mef].data[startpos:endpos,:]
+                inp[:,:,l] = cp.asarray(mm[l][mef].data[startpos:endpos,:])
             elif (mode == MODE_RAW):
-                inp[:,:,l] = frames[l][startpos:endpos,:]
+                inp[:,:,l] = cp.asarray(frames[l][startpos:endpos,:])
             elif (mode == MODE_FDU):
-                inp[:,:,l] = frames[l].getMaskedData()[startpos:endpos,:]
+                inp[:,:,l] = cp.asarray(frames[l].getMaskedData()[startpos:endpos,:])
             elif (mode == MODE_FDU_DIFFERENCE or mode == MODE_FDU_DIFF_PAIRING):
-                inp[:,:,l] = diffFrame[startpos:endpos, :]
+                inp[:,:,l] = cp.asarray(diffFrame[startpos:endpos, :])
             elif (mode == MODE_FDU_TAG):
-                inp[:,:,l] = frames[l].getMaskedData(tag=dataTag)[startpos:endpos,:]
+                inp[:,:,l] = cp.asarray(frames[l].getMaskedData(tag=dataTag)[startpos:endpos,:])
             #print "------------",time.time()-ttt
 
         if (_verbosity == fatboyLog.VERBOSE):
@@ -513,8 +537,6 @@ def imcombine(frames, outfile=None, expmask=None, method='median', reject='none'
         tt = time.time()
         if (j == 0):
             sys.stdout.write("\tUsing "+str(chunks)+" chunks: ")
-        sys.stdout.write(str(j)+" ")
-        sys.stdout.flush()
         #Actual combining: median and mean, 4 rejection types = 8 cases
         if (method == 'median'):
             sz = inp.shape
@@ -527,19 +549,19 @@ def imcombine(frames, outfile=None, expmask=None, method='median', reject='none'
             if (zero != 'none'):
                 fac = (zpts-zpts[0])
                 subArrVector = mod.get_function("subArrVector_float")
-                subArrVector(drv.InOut(inp), drv.In(fac), int32(nfint), grid=(blocks,blocky), block=(block_size,1,1))
+                subArrVector((blocks, blocky, 1), (block_size, 1, 1), (inp, fac, np.int32(nfint)))
             if (scale != 'none' or weight != 'none'):
-                fac = ones(nfint, outtype)
+                fac = cp.ones(nfint, outtype)
                 if (scale != 'none'):
                     fac *= (scl[0]/scl)
                 if (weight != 'none'):
                     fac *= (w/w[0])
                 multArrVector = mod.get_function("multArrVector_float")
-                multArrVector(drv.InOut(inp), drv.In(fac), int32(nfint), grid=(blocks,blocky), block=(block_size,1,1))
+                multArrVector((blocks, blocky, 1), (block_size, 1, 1), (inp, fac, np.int32(nfint)))
 
             if (_verbosity == fatboyLog.VERBOSE):
                 print("Scaling: ", time.time()-tt,"; Total: ",time.time()-t)
-            tt = time.time()
+                tt = time.time()
 
             if (reject == 'none'):
                 if (dothresh):
@@ -590,18 +612,18 @@ def imcombine(frames, outfile=None, expmask=None, method='median', reject='none'
             if (zero != 'none'):
                 fac = (zpts-zpts[0])
                 subArrVector = mod.get_function("subArrVector_float")
-                subArrVector(drv.InOut(inp), drv.In(fac), int32(nfint), grid=(blocks,blocky), block=(block_size,1,1))
+                subArrVector((blocks, blocky, 1), (block_size, 1, 1), (inp, fac, np.int32(nfint)))
             if (scale != 'none' or weight != 'none'):
-                fac = ones(nfint, outtype)
+                fac = cp.ones(nfint, outtype)
                 if (scale != 'none'):
                     fac *= (scl[0]/scl)
                 if (weight != 'none'):
                     fac *= (w/w[0])
                 multArrVector = mod.get_function("multArrVector_float")
-                multArrVector(drv.InOut(inp), drv.In(fac), int32(nfint), grid=(blocks,blocky), block=(block_size,1,1))
+                multArrVector((blocks, blocky, 1), (block_size, 1, 1), (inp, fac, np.int32(nfint)))
             if (_verbosity == fatboyLog.VERBOSE):
                 print("Scaling: ", time.time()-tt,"; Total: ",time.time()-t)
-            tt = time.time()
+                tt = time.time()
 
             if (reject == 'none'):
                 if (weight != 'none'):
@@ -696,19 +718,19 @@ def imcombine(frames, outfile=None, expmask=None, method='median', reject='none'
             if (zero != 'none'):
                 fac = (zpts-zpts[0])
                 subArrVector = mod.get_function("subArrVector_float")
-                subArrVector(drv.InOut(inp), drv.In(fac), int32(nfint), grid=(blocks,blocky), block=(block_size,1,1))
+                subArrVector((blocks, blocky, 1), (block_size, 1, 1), (inp, fac, np.int32(nfint)))
             if (scale != 'none' or weight != 'none'):
-                fac = ones(nfint, outtype)
+                fac = cp.ones(nfint, outtype)
                 if (scale != 'none'):
                     fac *= (scl[0]/scl)
                 if (weight != 'none'):
                     fac *= (w/w[0])
                 multArrVector = mod.get_function("multArrVector_float")
-                multArrVector(drv.InOut(inp), drv.In(fac), int32(nfint), grid=(blocks,blocky), block=(block_size,1,1))
+                multArrVector((blocks, blocky, 1), (block_size, 1, 1), (inp, fac, np.int32(nfint)))
 
             if (_verbosity == fatboyLog.VERBOSE):
                 print("Scaling: ", time.time()-tt,"; Total: ",time.time()-t)
-            tt = time.time()
+                tt = time.time()
 
             if (reject == 'none'):
                 if (dothresh):
@@ -783,7 +805,7 @@ def imcombine(frames, outfile=None, expmask=None, method='median', reject='none'
             hdulist = pyfits.open(frames[0])
         elif (mode == MODE_FDU or mode == MODE_FDU_DIFFERENCE or mode == MODE_FDU_TAG or mode == MODE_FDU_DIFF_PAIRING):
             header = frames[0]._header
-        write_fits_file(expfile, exp, dtype="float32", header=header, headerExt=newHeader, fitsobj=hdulist, mef=mef, log=log)
+        write_fits_file(expmask, exp, dtype="float32", header=header, headerExt=newHeader, fitsobj=hdulist, mef=mef, log=log)
         del exp
     if (_verbosity == fatboyLog.VERBOSE):
         print("Write data: ",time.time()-tt,"; Total: ",time.time()-t)

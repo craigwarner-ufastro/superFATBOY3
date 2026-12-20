@@ -1,0 +1,3 @@
+<dataset wavelength_scale_guess="4.9">
+	<order slitlet="3" min_wavelength="11000" max_wavelength="18000" />
+</dataset>

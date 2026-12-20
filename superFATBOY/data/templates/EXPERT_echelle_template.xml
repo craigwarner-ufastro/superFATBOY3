@@ -1,0 +1,196 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fatboy>
+<!-- EXPERT3 (EXoPlanet TRacker, UF's Dharma 50" telescope, Mt. Lemmon) cross-dispersed optical echelle, EHR mode (R ~ 80,000 measured from ThAr
+     line widths, ~4 px FWHM).  Verified in GPU and CPU mode THROUGH EXTRACTION on the 2019-11-02 data (bias, 14 s tungsten flats, THAR_REF arcs,
+     twilight sky and stars): 94 orders traced (v2.5.9), flat-fielded, rectified and extracted; wavelength calibration with the 2-D echelle solution
+     (v2.5.11, verified GPU + CPU on 2019-10-07: 94/94 orders, 0.066 px).
+
+     Setup specifics:
+       * Files are fpacked (EXPERT3.<UT timestamp>.fits.fz, image in extension 1, PMT exposure-meter counts in extension 2).  Select frames with
+         <timestamp> windows (prefix "EXPERT3.", format %Y-%m-%dT%H:%M:%S) and set every node's type: OBSTYPE is always SCIENCE; the frame kind is in
+         EXPTYPE (BIAS, TUNG = tungsten flat, THAR / THAR_REF = arcs, STAR, SKY = twilight sky, TIO = tungsten through the iodine cell).
+       * grism_keyword = SPECMASK, not SPECMODE: superFATBOY writes its own spectral mode into a SPECMODE keyword, which breaks calibration matching.
+       * Dispersion along y, wavelength DECREASING with y; 94 full orders on the chip (echelle orders ~161 to 68, ~3800-8900 A, plus partial
+         orders at the edges) stacked in x, 70 px apart in the blue to 25 px in the red, each holding 4 fibers (~5 px pitch, blended, 18-27 px in
+         all) that all see the same light, so each order is one slitlet.
+       * findSlitlets: slitlet_autodetect_method = order_peaks + trace_order_centers (one smoothed peak per order, edges at 40% of the peak above
+         the local valley floor; scattered light between orders made the default autodetect's slitlets uneven), and
+         slitlet_validity_max_flat_roughness = 0 (the 4-fiber profile is not a smooth slit).  The 14 s tungsten finds 78 orders (m 146-69);
+         the 15 bluest are too faint in it (the 280 s flats reach 7 of them but saturate orders ~51-73).  order_extrapolate adds them and the
+         redder m 68, confirmed on the solar frames (order_extrapolate_frame): 94 orders, slitlet k = echelle order m = 162 - k
+         (wc_expert_ehr.xml is numbered for these 94).  flat_min_order_snr = 5 leaves the orders the flat barely lights (slitlets 1-20 and
+         92-94 on 2019-11-02) not flat fielded.  slitlet_max_width = 30 guards against merged orders.
+       * rectify: whole_chip, continua traced on a bias-subtracted tungsten frame (the stars are faint), no sky/arc-line rectification (lines tilt
+         0.1-0.15 px across an order).  THAR_REF lights all orders; THAR has no lines in the ~20 reddest.
+       * No sky subtraction (no sky fiber).  extract_method = full sums all 4 fibers of each order. -->
+<queries>
+  <dataset dir="/path/to/EXPERT/data/" datatype="spectrum">
+    <!-- objects: one node per target (timestamp windows of its frames).  The twilight sky (solar spectrum) is bright and useful as a check. -->
+    <object type="object" name="solar" prefix="EXPERT3.">
+      <timestamp start="2019-11-02T19:34:00" stop="2019-11-02T19:47:00" format="%Y-%m-%dT%H:%M:%S"/>
+      <property name="specmode" value="mos"/>
+      <property name="dispersion" value="vertical"/>
+    </object>
+    <object type="object" name="HD10476" prefix="EXPERT3.">
+      <timestamp start="2019-11-02T03:22:00" stop="2019-11-02T03:23:00" format="%Y-%m-%dT%H:%M:%S"/>
+      <property name="specmode" value="mos"/>
+      <property name="dispersion" value="vertical"/>
+    </object>
+
+    <calib name="bias" type="bias" prefix="EXPERT3.">
+      <timestamp start="2019-11-02T21:14:00" stop="2019-11-02T21:24:00" format="%Y-%m-%dT%H:%M:%S"/>
+    </calib>
+    <!-- 14 s tungsten flats (the 280 s ones saturate orders ~51-73) -->
+    <calib name="tung14" type="flat" prefix="EXPERT3.">
+      <timestamp start="2019-11-02T21:25:00" stop="2019-11-02T21:36:00" format="%Y-%m-%dT%H:%M:%S"/>
+      <property name="flat_type" value="lamp_on"/>
+      <property name="specmode" value="mos"/>
+      <property name="dispersion" value="vertical"/>
+    </calib>
+    <!-- THAR_REF lights all 94 orders (THAR has no lines in the 19 reddest); it is the master arclamp for wavelengthCalibrate -->
+    <calib name="thar_ref" type="arclamp" prefix="EXPERT3.">
+      <timestamp start="2019-11-02T22:19:00" stop="2019-11-02T22:40:00" format="%Y-%m-%dT%H:%M:%S"/>
+      <property name="specmode" value="mos"/>
+      <property name="dispersion" value="vertical"/>
+    </calib>
+  </dataset>
+</queries>
+
+<processes>
+  <process name="noisemap">
+    <option name="write_output" value="yes"/>
+  </process>
+
+  <process name="biasSubtract">
+    <option name="write_calib_output" value="yes"/>
+    <option name="write_output" value="yes"/>
+    <option name="write_noisemaps" value="yes"/>
+  </process>
+
+  <process name="createMasterArclamps">
+    <option name="write_calib_output" value="yes"/>
+  </process>
+
+  <process name="findSlitlets">
+    <option name="slitlet_autodetect_x" value="2048"/>
+    <!-- the 4-fiber profile across an order is not smooth, so the slit validity (flat roughness) check does not apply -->
+    <option name="slitlet_validity_max_flat_roughness" value="0"/>
+    <!-- one peak per order in a smoothed cut, edges at 10% of each peak above its own valley floors
+         (the default "steps" method uses one background level, and scattered light between orders widened slitlets to 43 px) -->
+    <option name="slitlet_autodetect_method" value="order_peaks"/>
+    <!-- the faintest end orders (x ~1045 and ~4040 at y = 2048) are ~3 sigma peaks; no spurious peaks at 3 (or 2.5) sigma -->
+    <option name="order_peak_min_sigma" value="3"/>
+    <!-- trace each order's center and set its edges at a constant offset: even 18-27 px orders, 0.07 px center scatter -->
+    <option name="trace_order_centers" value="yes"/>
+    <!-- edges at 40% of the peak (~16 px, about the FWHM): the order wings have normalized flat values ~0.1, so after flat division
+         they add mostly noise to the summed spectrum.  10% edges (24 px) keep all the flux but halve the S/N of a plain sum. -->
+    <option name="order_edge_fraction" value="0.4"/>
+    <!-- the flat finds 78 orders; the chip holds 94 full ones (m ~161-68).  Predict the next order past each end from the
+         trend of the nearest 30 and keep it while its mean profile along the whole predicted trace shows an order -->
+    <option name="order_extrapolate" value="yes"/>
+    <!-- the solar (SKY) frames light every order; the tungsten lamp does not light the ~15 bluest -->
+    <!-- <option name="order_extrapolate_frame" value="/path/to/EXPERT3.<solar 1>.fits.fz,/path/to/EXPERT3.<solar 2>.fits.fz"/> -->
+    <!-- no EXPERT order is wider than ~22 px (4 fibers at 5 px); anything wider is split or trimmed -->
+    <option name="slitlet_max_width" value="30"/>
+    <option name="fit_order" value="4"/>
+    <option name="write_output" value="yes"/>
+    <option name="write_calib_output" value="yes"/>
+    <option name="write_plots" value="yes"/>
+  </process>
+
+  <process name="flatDivideSpec">
+    <option name="flat_method" value="dome_on"/>
+    <option name="prompt_for_missing_flat" value="no"/>
+    <!-- the 14 s tungsten flat has per-pixel S/N < 5 in the bluest and reddest orders (0.9 in the bluest added ones):
+         those orders are not flat fielded rather than divided by noise -->
+    <option name="flat_min_order_snr" value="5"/>
+    <option name="write_calib_output" value="yes"/>
+    <option name="write_output" value="yes"/>
+    <option name="write_noisemaps" value="yes"/>
+  </process>
+  <!-- no sky subtraction: there is no sky fiber -->
+  <process name="rectify">
+    <option name="use_arclamps" value="yes"/>
+    <!-- one continuum per order cannot constrain a per-order surface: fit one surface to all order traces -->
+    <option name="mos_mode" value="whole_chip"/>
+    <!-- the stars are too faint to trace: trace the order curvature on a bias-subtracted tungsten frame -->
+    <!-- this file is written by biasSubtract (write_output = yes) earlier in the same run; it is traced for the first object and the
+         transformation reused for the others (mos_continua_frames_reuse = yes, v2.5.11) -->
+    <calib name="mos_continua_frames" value="/path/to/output/biasSubtracted/bs_tung14.000001.fits"/>
+    <option name="max_continua_per_slit" value="1"/>
+    <option name="mos_fit_order" value="4"/>
+    <option name="continuum_find_xlo" value="1948"/>
+    <option name="continuum_find_xhi" value="2148"/>
+    <option name="continuum_trace_xinit" value="2048"/>
+    <option name="mos_double_subtract_continua" value="no"/>
+    <!-- ThAr lines tilt by only 0.1-0.15 px across an order (FWHM 4 px): straighten the orders only -->
+    <option name="rectify_sky" value="no"/>
+    <option name="drihizzle_kernel" value="point_replace"/>
+    <option name="drihizzle_dropsize" value="1"/>
+    <option name="write_calib_output" value="yes"/>
+    <option name="write_output" value="yes"/>
+    <option name="write_noisemaps" value="yes"/>
+    <option name="write_plots" value="yes"/>
+  </process>
+
+  <!-- 2-D echelle wavelength solution (v2.5.11): one fit m*lambda(y, m) to the arc lines of all orders, starting from the stored
+       reference wc_expert_ehr_2d.dat (THAR + THAR_REF of 4 nights in 2019, 0.06 px).  The master arclamp is the THAR_REF calib above,
+       which lights all 94 orders (THAR: none in the 19 reddest); the solution is computed once and applied to every object.
+       THAR and THAR_REF give the same solution to 0.01 px.  wc_expert_ehr.xml only sets the per-order wavelength ranges of the
+       template plots. -->
+  <process name="wavelengthCalibrate">
+    <option name="calibrate_slitlets_individually" value="yes"/>
+    <option name="use_arclamps" value="yes"/>
+    <option name="line_list" value="ThAr_EXPERT.dat"/>
+    <option name="wavelength_calibration_file" value="wc_expert_ehr.xml"/>
+    <option name="wavecal_echelle_2d" value="yes"/>
+    <option name="wavecal_echelle_reference" value="wc_expert_ehr_2d.dat"/>
+    <!-- Drift through the night (v2.5.12): name the objects holding the THAR blocks (add them as objects like the stars, e.g.
+         <object type="object" name="thar_0043">), and each frame gets the master solution corrected by the blocks before and after it.
+    <option name="wavecal_drift_arcs" value="thar_0043,thar_0657,thar_1258,thar_2244"/> -->
+    <option name="resample_to_common_scale" value="no"/>
+    <option name="write_calib_output" value="yes"/>
+    <option name="write_output" value="yes"/>
+    <option name="write_noisemaps" value="yes"/>
+    <option name="write_plots" value="yes"/>
+  </process>
+
+  <process name="extractSpectra">
+    <option name="extract_method" value="full"/>
+    <option name="extract_weighting" value="linear"/>
+    <option name="write_fits_table" value="yes"/>
+    <option name="write_output" value="yes"/>
+    <option name="write_noisemaps" value="yes"/>
+  </process>
+
+  <!-- Radial velocities (v2.5.13): CCF with the EXPERT solar mask (Sun = 0), barycentric correction for Mt. Lemmon with
+       Hipparcos proper motions for the 35 stars observed in 2019 (expert_rv_targets.dat; add new targets there).  Skip the
+       THAR blocks reduced as objects.  Output radialVelocities/rv_*.fits and rv_summary.txt. -->
+  <process name="radialVelocity">
+    <option name="rv_mask" value="rv_mask_expert_solar.dat"/>
+    <option name="rv_site" value="32.4420,-110.7890,2791"/>
+    <option name="rv_target_file" value="expert_rv_targets.dat"/>
+    <option name="rv_skip_objects" value="thar_*"/>
+    <option name="write_plots" value="yes"/>
+  </process>
+</processes>
+
+<parameters>
+  <param name="outputdir" value="/path/to/output"/>
+  <param name="overwrite_files" value="no"/>
+  <param name="quick_start_file" value="qs.dat"/>
+  <param name="exptime_keyword" value="EXPTIME"/>
+  <param name="gain_keyword" value="GAIN"/>
+  <param name="readnoise_keyword" value="RDNOISE"/>
+  <!-- not SPECMODE: superFATBOY writes its own spectral mode into a SPECMODE keyword -->
+  <param name="grism_keyword" value="SPECMASK"/>
+  <param name="object_keyword" value="OBJECT"/>
+  <!-- EXPERT is fiber fed, no dithers: RA/DEC (degrees) are the target's catalog position, identical on repeat visits.
+       STAR frames have them; SKY, TUNG, THAR and BIAS frames have none, so those still log a harmless missing-RA/DEC warning. -->
+  <param name="ra_keyword" value="RA"/>
+  <param name="dec_keyword" value="DEC"/>
+  <param name="debug_mode" value="no"/>
+  <param name="verbosity" value="normal"/>
+  <param name="gpumode" value="yes"/>
+</parameters>
+</fatboy>

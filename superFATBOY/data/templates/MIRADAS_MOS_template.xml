@@ -119,6 +119,7 @@
 -->
   <process name="badPixelMaskSpec">
     <option name="write_calib_output" value="yes"/>
+    <!-- NOTE: the test dataset used a custom bad pixel mask (bpm.10000.fits); it is a FITS file and is not shipped. -->
     <calib name="badPixelMask" value="bpm.10000.fits"/>
     <option name="clipping_high" value="4.0"/>
     <option name="clipping_low" value="0.25"/>
@@ -219,9 +220,20 @@
         In MOS mode, resample_to_common_scale should be yes
 -->
   <process name="wavelengthCalibrate">
+<!-- Wavelength units are those of the line list: Angstrom for every shipped list except hklines_mod.dat (microns).
+        min_wavelength, max_wavelength and wavelength_scale_guess (units per pixel) must use the same units. -->
     <option name="calibrate_slitlets_individually" value="yes"/>
     <option name="line_list" value="Redman_UArNe_lines.dat"/>
     <option name="wavelength_scale_guess" value="0.25"/>
+<!-- Other line lists and starting guesses (see docs/instruments.md, "Line lists by instrument"):
+  The same UArNe list with lines that are consistently off for MIRADAS flagged (lower fit RMS):
+    <option name="line_list" value="Redman_UArNe_lines_MIRADAS.dat"/>
+  Other lamps / sky lines:
+    <option name="line_list" value="MIRADAS_UArHg_lines.dat"/>
+    <option name="line_list" value="NeAr_lines_IR.dat"/>
+    <option name="line_list" value="ThAr_lines_IR.dat"/>
+    <option name="line_list" value="OHlines_hires_4000.dat"/>
+-->
     <option name="fit_order" value="3"/>
     <option name="write_output" value="yes"/>
     <option name="n_brightest_lines" value="14"/>
@@ -230,7 +242,6 @@
     <option name="write_calib_output" value="yes"/>
     <option name="debug_mode" value="no"/>
     <option name="resample_to_common_scale" value="yes"/>
-    <option name="nonlinear" value="yes"/>
     <option name="use_arclamps" value="yes"/>
     <option name="use_initial_guess_on_fail" value="yes"/>
     <option name="n_brightest_data" value="5"/>
