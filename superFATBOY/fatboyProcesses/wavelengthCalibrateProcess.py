@@ -3733,7 +3733,13 @@ class wavelengthCalibrateProcess(fatboyProcess):
                                 currMask = slitmask.getData()[int(ylos[j]):int(yhis[j]+1),sxlo:sxhi] == (j+1)
                             else:
                                 currMask = slitmask.getData()[int(ylos[j]):int(yhis[j]+1),sxlo:sxhi] != 0
-                            slit *= (cp.asarray(currMask) if isinstance(slit, cp.ndarray) else cp.asnumpy(currMask))
+                            #Match the mask to the slit's array type; cp only exists (and is only needed) in GPU mode
+                            if (isinstance(slit, np.ndarray)):
+                                if (not isinstance(currMask, np.ndarray)):
+                                    currMask = cp.asnumpy(currMask)
+                                slit *= currMask
+                            else:
+                                slit *= cp.asarray(currMask)
                         if (int(ylos[j]) == int(yhis[j])):
                             oned = slit.ravel()
                         elif (self._fdb.getGPUMode()):
@@ -3753,7 +3759,13 @@ class wavelengthCalibrateProcess(fatboyProcess):
                                 currMask = slitmask.getData()[sxlo:sxhi,int(ylos[j]):int(yhis[j]+1)] == (j+1)
                             else:
                                 currMask = slitmask.getData()[sxlo:sxhi,int(ylos[j]):int(yhis[j]+1)] != 0
-                            slit *= (cp.asarray(currMask) if isinstance(slit, cp.ndarray) else cp.asnumpy(currMask))
+                            #Match the mask to the slit's array type; cp only exists (and is only needed) in GPU mode
+                            if (isinstance(slit, np.ndarray)):
+                                if (not isinstance(currMask, np.ndarray)):
+                                    currMask = cp.asnumpy(currMask)
+                                slit *= currMask
+                            else:
+                                slit *= cp.asarray(currMask)
                         if (int(ylos[j]) == int(yhis[j])):
                             oned = slit.ravel()
                         else:

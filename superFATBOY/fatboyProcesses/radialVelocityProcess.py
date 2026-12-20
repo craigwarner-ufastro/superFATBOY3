@@ -102,11 +102,17 @@ class radialVelocityProcess(fatboyProcess):
             return True
         if (result is None):
             return True
-        fdu.updateHeader(result['header'])
-        self.writeRVFile(fdu, rvfile, result)
-        self.updateSummary(fdu, outdir, result)
-        if (self.getOption("write_plots", fdu.getTag()).lower() == "yes" and usePlot):
-            self.plotCCF(fdu, outdir, result)
+        try:
+            fdu.updateHeader(result['header'])
+            self.writeRVFile(fdu, rvfile, result)
+            self.updateSummary(fdu, outdir, result)
+            if (self.getOption("write_plots", fdu.getTag()).lower() == "yes" and usePlot):
+                self.plotCCF(fdu, outdir, result)
+        except Exception as ex:
+            #A failed write must not disable the frame and lose its extracted spectrum
+            print("radialVelocityProcess::execute> ERROR: could not write the RV results for "+fdu.getFullId()+": "+str(ex))
+            self._log.writeLog(__name__, "could not write the RV results for "+fdu.getFullId()+": "+str(ex), type=fatboyLog.ERROR)
+            traceback.print_exc()
         return True
     #end execute
 
@@ -797,7 +803,7 @@ class radialVelocityProcess(fatboyProcess):
         hdr['RVWMEAN'] = (wm+corr+wm*corr/SPEED_OF_LIGHT, 'weighted mean of the order RVs (km/s)')
         hdr['RVWERR'] = (werr, 'its error, scaled by sqrt(reduced chi2) (km/s)')
         floor = float(self.getOption("rv_error_floor", fdu.getTag()))/1000.0
-        hdr['RVEFF'] = (max(rverr, werr, floor), 'adopted error: max(RVERR, RVWERR, rv_error_floor) (km/s)')
+        hdr['RVEFF'] = (max(rverr, werr, floor) if (np.isfinite(rverr) and np.isfinite(werr)) else 99.0, 'adopted error: max(RVERR, RVWERR, rv_error_floor) (km/s)')
         hdr['RVCHI2'] = (chi2, 'reduced chi2 of the order RVs')
         hdr['RVMASK'] = (maskName, 'CCF line mask')
         if (site != ''):
@@ -885,7 +891,7 @@ class radialVelocityProcess(fatboyProcess):
                 g('RV'), g('RVERR'), g('RVEFF'), g('RVRAW'), g('BERV'), g('RVFWHM'), g('RVNORD'), h['RVQUAL'][0], h['RVBCTYPE'][0])
         lines = []
         if (os.access(sfile, os.F_OK)):
-            lines = [l for l in open(sfile) if not l.startswith('#') and l.split()[0] != fdu.getFullId()]
+            lines = [l for l in open(sfile) if l.strip() != '' and not l.startswith('#') and l.split()[0] != fdu.getFullId()]
         lines.append(line)
         lines.sort()
         f = open(sfile, 'w')
