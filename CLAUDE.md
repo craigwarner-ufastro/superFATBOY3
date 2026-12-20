@@ -2,8 +2,8 @@
 
 ## Context
 
-This refactor was started by Gemini CLI (see `GEMINI.md` for the original brief) and is being
-continued here. Read `GEMINI.md` first — it lays out the four refactor goals (drop
+This refactor was started by Gemini CLI (see `docs/history/GEMINI.md` for the original brief) and is being
+continued here. Read `docs/history/GEMINI.md` first — it lays out the four refactor goals (drop
 `from numpy import *`, drop numpy-bug-era tricks like `.sum()/N`, migrate PyCUDA to CuPy,
 improve error handling) and the specific algorithms flagged for later improvement
 (findSlitletProcess, removeCosmicRaysSpecProcess, rectifyProcess, wavelengthCalibrateProcess).
@@ -246,7 +246,7 @@ EMIR, MEGARA, LUCI, SINFONI, and others — see `superFATBOY/fatboyProcesses/` f
 files and `superFATBOY/data/templates/` for per-instrument XML templates). It was originally
 written in Python 2 with PyCUDA for GPU acceleration.
 
-**What this refactor is.** Started by Gemini CLI (`GEMINI.md` is its original brief — read it, it's
+**What this refactor is.** Started by Gemini CLI (`docs/history/GEMINI.md` is its original brief — read it, it's
 short) and continued here on the `refactor` branch (one commit per meaningful change, version
 bumped in `setup.py`/`superFATBOY/__init__.py` every commit — see
 `feedback_version_bump_per_commit` memory). Four original goals: (1) remove `from numpy import *`/
@@ -313,7 +313,7 @@ runs (not just "compiles") have validated:
 - `from superFATBOY.fatboyLibs import *` (and similar local wildcard imports, ~70 files) is this
   project's own namespace convention, not a numpy/math collision — intentionally untouched by goal
   1's cleanup. `arraymedian`/`gpu_arraymedian` (hand-rolled CPU/CUDA quickselect) are deliberately
-  kept per GEMINI.md, not replaced with `np.median`.
+  kept per docs/history/GEMINI.md, not replaced with `np.median`.
 - `new*Process.py` files (`newFindSlitletProcess.py`, `newRectifyProcess.py`) are Gemini's
   experimental rewrites, explicitly out of scope — left as untracked reference, not maintained, not
   wired into any real config. Don't assume they work; `newRectifyProcess.py`'s coefficient-building
@@ -1030,7 +1030,7 @@ on what the call site actually receives.
    `undefined name` errors are the signal to act on. The `'from X import *' used; unable to detect
    undefined names` lines are expected noise from this project's *local* wildcard imports (e.g.
    `from superFATBOY.fatboyLibs import *`) — those export the project's own helper functions
-   (including the intentionally-kept `arraymedian`/`gpu_arraymedian`, see GEMINI.md item 2) and are
+   (including the intentionally-kept `arraymedian`/`gpu_arraymedian`, see docs/history/GEMINI.md item 2) and are
    not part of this cleanup; pyflakes just can't see through them.
 3. A number of `.py` files still contain embedded CUDA C kernel source as string literals (compiled
    via cupy `RawKernel`/`fatboy_mod`). Those bodies use C's `sqrt`/`exp`/`abs` etc. legitimately —
@@ -1085,7 +1085,7 @@ float precision on a real GPU.
 ## `.sum()/N` sweep (goal #2, 2026-09-11)
 
 Audited for the numarray-era `x.sum()/N` (instead of `x.mean()`) and manually-expanded variance
-formulas per GEMINI.md item 2. Fixed three call sites where the divisor is provably the full size of
+formulas per docs/history/GEMINI.md item 2. Fixed three call sites where the divisor is provably the full size of
 the array being summed (verified numerically that the manual formula and `.mean()`/`.std(ddof=1)`
 agree to float precision): `pysurfit.py`'s `tempmean`/`tempstddev`, `imcombine.py`'s unmasked
 per-image std branch, and `badPixelMaskSpecProcess.py`'s `np.sum(pts)/npts` on a plain list.
@@ -1103,7 +1103,7 @@ per-image std branch, and `badPixelMaskSpecProcess.py`'s `np.sum(pts)/npts` on a
 - Anywhere a `.sum()` is counting a boolean mask (e.g. `badpix[:51].sum()//2`) or computing a ratio
   of two sums (`cut1d.sum()/islit.sum()`) — not a mean at all, skip.
 - `arraymedian.py`/`gpu_arraymedian.py` and their quickselect implementations — explicitly excluded
-  per GEMINI.md item 2, keep as-is.
+  per docs/history/GEMINI.md item 2, keep as-is.
 
 ## Untracked files present at session start (not yet triaged)
 
