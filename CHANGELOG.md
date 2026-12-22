@@ -329,6 +329,7 @@ the matching section here. New options are listed with their default.
 - Bare `ndarray`, `loadtxt`, `ascontiguousarray`; `frame` vs `frames` in difference mode. (Sept 16, 2.3.43)
 
 ### superFatboy3.py / setup.py
+- New `makeExpertXML.py` (installed script): reads the headers of a night of `EXPERT3.<UT>.fits.fz` files and writes the XML from `EXPERT_echelle_template.xml` - one object per star, `solar` from the 2 mid SKY frames (also `order_extrapolate_frame`), the THAR blocks as `thar_HHMM` objects with `wavecal_drift_arcs` switched on, bias/tung14/thar_ref calibs, output paths and `gpumode` (`--cpu`). (2.5.26)
 - `-gpu N` sets `CUDA_VISIBLE_DEVICES` (CuPy ignores `CUDA_DEVICE`). (Sept 11)
 - `numpy>=2.0` pin reverted to `numpy>=1.0` (conflicted with scipy 1.11). (Sept 11)
 - Templates and line lists shipped in `package_data`. (2.3.37)
